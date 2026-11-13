@@ -231,6 +231,19 @@ fi
 
 log "Binary installed: $APP_DIR/$APP_NAME"
 
+# Optional GitHub token: only needed when the update repository is private.
+# Written to a root-of-APP_DIR file the service can read; never put in the unit,
+# where `systemctl show` would expose it.
+if [ -n "${MC_MANAGER_GITHUB_TOKEN:-}" ]; then
+    printf '%s' "$MC_MANAGER_GITHUB_TOKEN" > "$APP_DIR/manager_github_token"
+    chown "$APP_USER:$APP_USER" "$APP_DIR/manager_github_token"
+    chmod 600 "$APP_DIR/manager_github_token"
+    log "GitHub token written to $APP_DIR/manager_github_token (mode 600)"
+else
+    rm -f "$APP_DIR/manager_github_token"
+    log "No MC_MANAGER_GITHUB_TOKEN set - updates use the public GitHub releases API"
+fi
+
 # ============================================================
 # 8. Create systemd service
 # ============================================================

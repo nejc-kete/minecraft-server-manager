@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: cargo build --release
+
+      # The self-update installer looks for a file named `mc-web-manager`
+      # anywhere in the archive and rejects a binary under 1 MB, so the
+      # release asset is a zip containing just the built binary.
+      - name: Package
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          rm -rf staging
+          mkdir -p staging
+          cp target/release/mc-web-manager staging/
+          cd staging
+          zip -q "../mc-web-manager-${VERSION}-linux-amd64.zip" mc-web-manager
+          cd ..
+          ASSET="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/mc-web-manager-${VERSION}-linux-amd64.zip"
+          printf '{"version":"%s","url":"%s"}\n' "$VERSION" "$ASSET" > manifest.json
+          ls -lh mc-web-manager-*.zip manifest.json
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            mc-web-manager-*-linux-amd64.zip
+            manifest.json
+          generate_release_notes: true

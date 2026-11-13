@@ -1785,7 +1785,8 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                                     <div id="mgrLatest" style="font-size:1.05rem;">...</div>
                                 </div>
                             </div>
-                            <div id="mgrStatus" style="color:var(--text-muted);font-size:0.85rem;margin-bottom:1rem;">Loading...</div>
+                            <div id="mgrStatus" style="color:var(--text-muted);font-size:0.85rem;margin-bottom:0.5rem;">Loading...</div>
+                            <div id="mgrSource" style="color:var(--text-muted);font-size:0.75rem;margin-bottom:1rem;"></div>
                             <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;margin-bottom:0.75rem;">
                                 <input type="checkbox" id="mgrAutoStart"> <span>Auto Start (launch the manager on boot)</span>
                             </label>
@@ -2121,6 +2122,17 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             if (ac) ac.checked = !!d.auto_check;
             if (ai) ai.checked = !!d.auto_install;
             if (iv) iv.value = d.update_check_interval_minutes || 0;
+            const src = document.getElementById('mgrSource');
+            if (src) {
+                if (d.source === 'github') {
+                    src.textContent = 'Source: GitHub releases for ' + (d.source_repo || '')
+                        + (d.token_configured
+                            ? ' - token configured'
+                            : ' - no token, so a private repository will not resolve');
+                } else {
+                    src.textContent = 'Source: update manifest (MC_MANAGER_UPDATE_URL)';
+                }
+            }
             const asState = document.getElementById('mgrAutoStartState');
             if (asState) {
                 if (d.auto_start_state) {

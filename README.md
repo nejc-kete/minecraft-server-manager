@@ -107,15 +107,33 @@ since no server process survives a restart of the manager itself.
 ## Updating the Manager Itself
 
 Settings → Servers → **Minecraft Server Manager** shows the installed version and can
-download/install a newer release. It needs an update source: set `MC_MANAGER_UPDATE_URL`
-to a small JSON manifest you host (or drop a file named `manager_update_url` containing
-just the URL next to the binary):
+download/install a newer release.
+
+**By default it checks GitHub Releases** for `nejc-kete/minecraft-server-manager`: the
+newest release's tag is the version (a leading `v` is ignored) and its `.zip` asset is
+the download. Nothing to configure for a public repository.
+
+If the repository is **private**, the GitHub API answers `404` without credentials, so
+the check reports that plainly. Provide a token with `Contents: Read` access:
+
+```bash
+MC_MANAGER_GITHUB_TOKEN=ghp_xxx ./scripts/install.sh   # writes ./manager_github_token, mode 600
+```
+
+or set `MC_MANAGER_GITHUB_TOKEN` in the environment / drop a `manager_github_token` file
+next to the binary. The token is also sent when downloading the release asset.
+
+**To use your own manifest instead**, set `MC_MANAGER_UPDATE_URL` (or drop a file named
+`manager_update_url` containing just the URL next to the binary). An explicit manifest
+always wins over GitHub:
 
 ```json
 {"version": "81.0", "url": "https://example.com/81.0.zip"}
 ```
 
 The archive must contain the `mc-web-manager` binary (any path inside the zip).
+`.github/workflows/release.yml` builds and publishes both the zip and a `manifest.json`
+on every `v*` tag, so the two sources stay in sync.
 
 Three behaviour toggles are stored in `./manager_settings.json` (Settings → Servers →
 Minecraft Server Manager → Save):
@@ -169,7 +187,8 @@ sudo systemctl restart mc-web-manager
 | Environment Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8081` | Web UI port |
-| `MC_MANAGER_UPDATE_URL` | (empty) | JSON manifest for manager self-update: `{"version":"81.0","url":"https://host/81.0.zip"}` |
+| `MC_MANAGER_UPDATE_URL` | (empty) | JSON manifest for manager self-update: `{"version":"81.0","url":"https://host/81.0.zip"}`. Takes priority over GitHub Releases |
+| `MC_MANAGER_GITHUB_TOKEN` | (empty) | GitHub token for the self-update check when the repository is private. Also read from `./manager_github_token` |
 | `CURSEFORGE_API_KEY` | (empty) | CurseForge API key for modpack features |
 | `RUST_LOG` | `info` | Log level |
 

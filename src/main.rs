@@ -4350,18 +4350,16 @@ async fn main() -> std::io::Result<()> {
             if !due {
                 continue;
             }
-            if manager_update_url().is_none() {
-                continue;
-            }
-            if let Ok((latest, dl)) = fetch_manager_manifest() {
-                let newer = is_newer(&latest, MANAGER_VERSION);
+            if let Ok(rel) = fetch_manager_manifest() {
+                let newer = is_newer(&rel.version, MANAGER_VERSION);
                 let mut updated = load_manager_config();
                 updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
-                updated.last_known_latest = Some(latest.clone());
+                updated.last_known_latest = Some(rel.version.clone());
                 save_manager_config(&updated);
                 if newer && updated.auto_install {
-                    if let Some(url) = dl {
-                        match download_and_install_manager(&url, &latest) {
+                    if let Some(url) = rel.url.clone() {
+                        let token = rel.token.clone();
+                        match download_and_install_manager(&url, &rel.version, token.as_deref()) {
                             Ok(msg) => eprintln!("[manager] auto-update: {}", msg),
                             Err(e) => eprintln!("[manager] auto-update FAILED: {}", e),
                         }
@@ -4998,7 +4996,10 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
 // ============ Manager self-update ============
 
 /// Bump this on every release. Must match the zip file name (e.g. "81.0.zip").
-const MANAGER_VERSION: &str = "80.0";
+const MANAGER_VERSION: &str = "81.0";
+/// GitHub repository that publishes the manager's own releases. Used when no
+/// explicit update manifest is configured.
+const MANAGER_REPO: &str = "nejc-kete/minecraft-server-manager";
 
 fn manager_update_url() -> Option<String> {
     if let Ok(u) = std::env::var("MC_MANAGER_UPDATE_URL") {
@@ -5015,6 +5016,32 @@ fn manager_update_url() -> Option<String> {
         }
     }
     None
+}
+
+/// Optional GitHub token. Only needed when MANAGER_REPO is private: the
+/// Releases API answers 404 for a private repo without credentials.
+fn manager_github_token() -> Option<String> {
+    if let Ok(t) = std::env::var("MC_MANAGER_GITHUB_TOKEN") {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    if let Ok(s) = std::fs::read_to_string("./manager_github_token") {
+        let t = s.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// A resolved manager release: the version to advertise plus where to fetch it.
+struct ManagerRelease {
+    version: String,
+    url: Option<String>,
+    /// Sent as `Authorization: Bearer` when downloading from GitHub.
+    token: Option<String>,
 }
 
 /// "81.0" -> [81, 0]; ignores any suffix like "-beta".
@@ -5043,11 +5070,9 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-fn fetch_manager_manifest() -> Result<(String, Option<String>), String> {
-    let url = manager_update_url().ok_or_else(|| {
-        "No update source configured. Set MC_MANAGER_UPDATE_URL (or drop a manager_update_url file next to the binary) to a JSON file like {\"version\":\"81.0\",\"url\":\"https://host/81.0.zip\"}".to_string()
-    })?;
-    let body = ureq::get(&url)
+/// An explicit JSON manifest: `{"version":"81.0","url":"https://host/81.0.zip"}`.
+fn fetch_manifest_json(url: &str) -> Result<ManagerRelease, String> {
+    let body = ureq::get(url)
         .timeout(std::time::Duration::from_secs(10))
         .call()
         .map_err(|e| format!("Could not reach update source: {}", e))?
@@ -5065,7 +5090,76 @@ fn fetch_manager_manifest() -> Result<(String, Option<String>), String> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    Ok((version, dl))
+    Ok(ManagerRelease { version, url: dl, token: None })
+}
+
+/// Extract the version and zip asset URL from a GitHub release JSON body.
+/// Exposed separately from the HTTP call so it can be unit tested.
+fn parse_github_release(body: &str) -> Result<(String, Option<String>), String> {
+    let json: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| format!("GitHub response is not valid JSON: {}", e))?;
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "GitHub release has no tag_name".to_string())?;
+    // Tags are conventionally "v81.0"; MANAGER_VERSION is "81.0".
+    let version = tag.trim_start_matches('v').to_string();
+    let url = json
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|assets| {
+            assets.iter().find(|a| {
+                a.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.ends_with(".zip"))
+                    .unwrap_or(false)
+            })
+        })
+        .and_then(|a| a.get("browser_download_url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+    Ok((version, url))
+}
+
+/// Ask GitHub for the newest release of MANAGER_REPO and pick its zip asset.
+fn fetch_github_release() -> Result<ManagerRelease, String> {
+    let token = manager_github_token();
+    let api = format!("https://api.github.com/repos/{}/releases/latest", MANAGER_REPO);
+    let mut req = ureq::get(&api)
+        .set("User-Agent", "mc-web-manager")
+        .set("Accept", "application/vnd.github+json");
+    if let Some(t) = &token {
+        req = req.set("Authorization", &format!("Bearer {}", t));
+    }
+    let body = req
+        .timeout(std::time::Duration::from_secs(15))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => match code {
+                401 => "GitHub rejected the token (401) - check MC_MANAGER_GITHUB_TOKEN.".to_string(),
+                403 => "GitHub refused the request (403) - rate limit or missing permission.".to_string(),
+                404 => format!(
+                    "GitHub reports no release for {} (404). If the repository is private, \
+                     set MC_MANAGER_GITHUB_TOKEN.",
+                    MANAGER_REPO
+                ),
+                other => format!("GitHub returned HTTP {}.", other),
+            },
+            other => format!("Could not reach GitHub: {}", other),
+        })?
+        .into_string()
+        .map_err(|e| format!("Could not read GitHub response: {}", e))?;
+    let (version, url) = parse_github_release(&body)?;
+    Ok(ManagerRelease { version, url, token })
+}
+
+/// Resolution order: an explicit manifest (env var or `manager_update_url`
+/// file) wins; otherwise the manager's own GitHub releases.
+fn fetch_manager_manifest() -> Result<ManagerRelease, String> {
+    if let Some(url) = manager_update_url() {
+        return fetch_manifest_json(&url);
+    }
+    fetch_github_release()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -5187,13 +5281,16 @@ fn manager_status_json() -> serde_json::Value {
         "update_available": false,
         "download_url": serde_json::Value::Null,
         "source_configured": source.is_some(),
+        "source": if source.is_some() { "manifest" } else { "github" },
+        "source_repo": MANAGER_REPO,
+        "token_configured": manager_github_token().is_some(),
     });
     match fetch_manager_manifest() {
-        Ok((latest, dl)) => {
-            let newer = is_newer(&latest, MANAGER_VERSION);
-            out["latest_version"] = json!(latest);
+        Ok(rel) => {
+            let newer = is_newer(&rel.version, MANAGER_VERSION);
+            out["latest_version"] = json!(rel.version);
             out["update_available"] = json!(newer);
-            out["download_url"] = json!(dl);
+            out["download_url"] = json!(rel.url);
             // remember what we saw so the UI can show it without a live fetch
             let mut updated = cfg;
             updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
@@ -5265,7 +5362,11 @@ async fn check_manager_update(req: HttpRequest) -> impl Responder {
 
 /// Download the release zip, verify it contains a plausible binary, back up the
 /// running executable, swap it in, then restart the systemd service.
-fn download_and_install_manager(url: &str, version: &str) -> Result<String, String> {
+fn download_and_install_manager(
+    url: &str,
+    version: &str,
+    token: Option<&str>,
+) -> Result<String, String> {
     use std::io::Read;
 
     let dir = std::path::Path::new("./updates");
@@ -5275,9 +5376,12 @@ fn download_and_install_manager(url: &str, version: &str) -> Result<String, Stri
     let staging = dir.join(format!("staging-{}", version));
     let _ = std::fs::remove_dir_all(&staging);
 
-    // 1. download
-    let resp = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(180))
+    // 1. download (GitHub release assets on a private repo need the token)
+    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(180));
+    if let Some(t) = token {
+        req = req.set("Authorization", &format!("Bearer {}", t));
+    }
+    let resp = req
         .call()
         .map_err(|e| format!("Download failed: {}", e))?;
     let mut buf = Vec::new();
@@ -5367,19 +5471,24 @@ async fn install_manager_update(req: HttpRequest) -> impl Responder {
     if !is_admin(&req) {
         return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
     }
-    let (url, version) = match fetch_manager_manifest() {
-        Ok((v, Some(u))) => (u, v),
-        Ok((_, None)) => {
+    let release = match fetch_manager_manifest() {
+        Ok(r) => r,
+        Err(e) => return HttpResponse::BadRequest().json(json!({"error": e})),
+    };
+    let url = match release.url.clone() {
+        Some(u) => u,
+        None => {
             return HttpResponse::BadRequest()
                 .json(json!({"error": "Update source has no \"url\" field"}))
         }
-        Err(e) => return HttpResponse::BadRequest().json(json!({"error": e})),
     };
+    let version = release.version.clone();
     if !is_newer(&version, MANAGER_VERSION) {
         return HttpResponse::BadRequest()
             .json(json!({"error": format!("{} is not newer than {}", version, MANAGER_VERSION)}));
     }
-    match web::block(move || download_and_install_manager(&url, &version)).await {
+    let token = release.token.clone();
+    match web::block(move || download_and_install_manager(&url, &version, token.as_deref())).await {
         Ok(Ok(msg)) => HttpResponse::Ok().json(json!({"success": true, "message": msg})),
         Ok(Err(e)) => HttpResponse::BadRequest().json(json!({"error": e})),
         Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Update task failed"})),
@@ -7657,6 +7766,55 @@ async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, 
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn github_release_parses_tag_and_zip_asset() {
+        let body = r#"{
+            "tag_name": "v81.0",
+            "assets": [
+                {"name": "manifest.json", "browser_download_url": "https://example/manifest.json"},
+                {"name": "mc-web-manager-81.0-linux-amd64.zip",
+                 "browser_download_url": "https://example/mc-web-manager-81.0-linux-amd64.zip"}
+            ]
+        }"#;
+        let (version, url) = parse_github_release(body).expect("should parse");
+        // the leading "v" is stripped so it compares against MANAGER_VERSION
+        assert_eq!(version, "81.0");
+        assert_eq!(
+            url.as_deref(),
+            Some("https://example/mc-web-manager-81.0-linux-amd64.zip")
+        );
+        assert!(is_newer(&version, "80.0"));
+        assert!(!is_newer(&version, "81.0"));
+    }
+
+    #[test]
+    fn github_release_without_assets_has_no_url() {
+        let body = r#"{"tag_name": "82.0", "assets": []}"#;
+        let (version, url) = parse_github_release(body).expect("should parse");
+        assert_eq!(version, "82.0");
+        assert!(url.is_none());
+    }
+
+    #[test]
+    fn github_release_missing_tag_is_an_error() {
+        let body = r#"{"assets": []}"#;
+        assert!(parse_github_release(body).is_err());
+    }
+
+    #[test]
+    fn github_release_ignores_non_zip_assets() {
+        let body = r#"{"tag_name": "v83.0",
+            "assets": [{"name": "manifest.json", "browser_download_url": "https://x/m.json"}]}"#;
+        let (version, url) = parse_github_release(body).expect("should parse");
+        assert_eq!(version, "83.0");
+        assert!(url.is_none());
+    }
+
+    #[test]
+    fn manager_repo_is_the_published_one() {
+        assert_eq!(MANAGER_REPO, "nejc-kete/minecraft-server-manager");
+    }
 
     #[test]
     fn test_safe_resolve_path_normal() {
