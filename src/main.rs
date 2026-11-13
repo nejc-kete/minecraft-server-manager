@@ -5188,6 +5188,10 @@ struct ManagerConfig {
     auto_install: bool,
     last_check_at: Option<String>,
     last_known_latest: Option<String>,
+    /// Why the last Auto Start toggle failed, if it did. Older settings files
+    /// predate the field, so it defaults to None.
+    #[serde(default)]
+    auto_start_error: Option<String>,
 }
 
 impl Default for ManagerConfig {
@@ -5199,6 +5203,7 @@ impl Default for ManagerConfig {
             auto_install: false,
             last_check_at: None,
             last_known_latest: None,
+            auto_start_error: None,
         }
     }
 }
@@ -5250,6 +5255,7 @@ fn systemctl_cmd(args: &[&str]) -> (bool, String) {
         let t = text.to_lowercase();
         t.contains("authentication") || t.contains("a password is required")
     };
+    let mut last_failure = String::new();
     for argv in [build("sudo", &["-n"]), build("systemctl", &[])] {
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..]);
@@ -5264,8 +5270,16 @@ fn systemctl_cmd(args: &[&str]) -> (bool, String) {
         if !needs_auth(&text) {
             return (false, text);
         }
+        last_failure = text;
     }
-    (false, "systemctl unavailable".to_string())
+    (
+        false,
+        if last_failure.is_empty() {
+            "systemctl unavailable".to_string()
+        } else {
+            last_failure
+        },
+    )
 }
 
 /// Enable/disable the systemd unit so the manager starts on boot.
@@ -5278,6 +5292,22 @@ fn minutes_since_last_check(cfg: &ManagerConfig) -> Option<i64> {
     let s = cfg.last_check_at.as_ref()?;
     let t = chrono::DateTime::parse_from_rfc3339(s).ok()?;
     Some((chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes())
+}
+
+/// The OS user the manager is running as - the sudoers rule has to name this.
+fn current_os_user() -> String {
+    if let Ok(u) = std::env::var("USER") {
+        if !u.is_empty() {
+            return u;
+        }
+    }
+    std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn manager_status_json() -> serde_json::Value {
@@ -5302,6 +5332,8 @@ fn manager_status_json() -> serde_json::Value {
         "source": if source.is_some() { "manifest" } else { "github" },
         "source_repo": MANAGER_REPO,
         "token_configured": manager_github_token().is_some(),
+        "auto_start_error": cfg.auto_start_error,
+        "service_user": current_os_user(),
     });
     match fetch_manager_manifest() {
         Ok(rel) => {
@@ -5345,11 +5377,24 @@ async fn save_manager_config_handler(req: HttpRequest, body: web::Json<serde_jso
         return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
     }
     let mut cfg = load_manager_config();
+    let mut auto_start_error: Option<String> = None;
     if let Some(v) = body.get("auto_start").and_then(|v| v.as_bool()) {
         cfg.auto_start = v;
         let (applied, detail) = apply_auto_start(v);
         if !applied && !detail.is_empty() {
             eprintln!("[manager] could not {} mc-web-manager: {}", if v { "enable" } else { "disable" }, detail);
+            // Do NOT leave the stored preference claiming something the system
+            // did not do - revert it to the state systemd actually reports.
+            let (ok, state) = systemctl_cmd(&["is-enabled", "mc-web-manager"]);
+            cfg.auto_start = ok && state.trim() == "enabled";
+            cfg.auto_start_error = Some(format!(
+                "Could not {} the systemd unit: {}",
+                if v { "enable" } else { "disable" },
+                detail
+            ));
+            auto_start_error = cfg.auto_start_error.clone();
+        } else if applied {
+            cfg.auto_start_error = None;
         }
     }
     if let Some(v) = body.get("auto_check").and_then(|v| v.as_bool()) {
@@ -5366,7 +5411,12 @@ async fn save_manager_config_handler(req: HttpRequest, body: web::Json<serde_jso
         };
     }
     save_manager_config(&cfg);
-    HttpResponse::Ok().json(json!({"success": true, "config": cfg}))
+    HttpResponse::Ok().json(json!({
+        "success": auto_start_error.is_none(),
+        "auto_start_applied": auto_start_error.is_none(),
+        "auto_start_error": auto_start_error,
+        "config": cfg,
+    }))
 }
 
 async fn check_manager_update(req: HttpRequest) -> impl Responder {

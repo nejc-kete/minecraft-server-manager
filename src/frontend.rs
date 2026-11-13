@@ -2135,7 +2135,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             }
             const asState = document.getElementById('mgrAutoStartState');
             if (asState) {
-                if (d.auto_start_state) {
+                if (d.auto_start_error) {
+                    asState.textContent = d.auto_start_error
+                        + ' - the manager runs as "' + (d.service_user || 'unknown')
+                        + '", so that user needs a sudoers rule for systemctl';
+                    asState.style.color = 'var(--accent-red)';
+                } else if (d.auto_start_state) {
                     const on = !!d.auto_start_effective;
                     asState.textContent = 'systemd unit: ' + d.auto_start_state
                         + (on ? '' : ' - the manager will NOT start on boot');
@@ -2169,7 +2174,11 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 body: JSON.stringify(body)
             });
             const d = await res.json().catch(() => ({}));
-            if (res.ok) { alert('Manager settings saved'); loadManagerStatus(); }
+            if (res.ok && d.success !== false) { alert('Manager settings saved'); loadManagerStatus(); }
+            else if (res.ok && d.auto_start_error) {
+                alert('Auto Start was NOT applied: ' + d.auto_start_error);
+                loadManagerStatus();
+            }
             else alert('Failed: ' + ((d && d.error) || 'Unknown'));
         }
 
