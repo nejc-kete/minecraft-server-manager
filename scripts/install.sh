@@ -62,76 +62,89 @@ apt-get update -qq
 # ============================================================
 # 2. Install base dependencies
 # ============================================================
+# Required: the manager and this installer's own later steps need these.
+# NOTE: apt-transport-https and software-properties-common are deliberately
+# absent - both are obsolete (https is built into apt since 1.1, and the
+# Adoptium repo is written by hand below). On Debian 13 they have no
+# installation candidate, and because apt aborts the whole transaction when
+# one package is missing, a single obsolete name here used to leave EVERY
+# dependency uninstalled.
 log "Installing base dependencies..."
 apt-get install -y -qq \
+    ca-certificates \
+    gnupg \
     curl \
     wget \
     unzip \
     zip \
-    ca-certificates \
-    gnupg \
     lsb-release \
-    apt-transport-https \
-    software-properties-common \
-    cron \
-    logrotate \
-    net-tools \
-    procps \
-    htop \
-    tmux \
-    screen \
     git \
     build-essential \
     pkg-config \
     libssl-dev \
-    2>/dev/null || true
+    logrotate \
+    cron \
+    net-tools \
+    procps \
+    || err "Failed to install base dependencies"
+
+# Optional comfort tools - never fatal.
+log "Installing optional tools (htop, tmux, screen)..."
+apt-get install -y -qq htop tmux screen 2>/dev/null \
+    || warn "Optional tools not installed (htop/tmux/screen) - not required"
+
+command -v gpg >/dev/null || err "gpg is required to add the Adoptium repository"
 
 # ============================================================
 # 3. Install Java versions (8, 11, 17, 21)
 # ============================================================
 log "Installing Java versions..."
 
-# Add Adoptium (Eclipse Temurin) repository for latest Java
-if ! grep -q "adoptium" /etc/apt/sources.list.d/*.list 2>/dev/null; then
+# Adoptium (Eclipse Temurin) covers the full version range, but it is OPTIONAL:
+# if the repository cannot be added we fall back to the distribution's OpenJDK
+# rather than aborting the install.
+ADOPTIUM_OK=0
+if [ ! -f /etc/apt/sources.list.d/adoptium.list ]; then
     log "Adding Adoptium repository..."
-    wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg 2>/dev/null
-    echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(lsb_release -cs) main" > /etc/apt/sources.list.d/adoptium.list
-    apt-get update -qq
+    if wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public 2>/dev/null \
+        | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg 2>/dev/null \
+        && echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(lsb_release -cs) main" > /etc/apt/sources.list.d/adoptium.list \
+        && apt-get update -qq; then
+        ADOPTIUM_OK=1
+        log "Adoptium repository added."
+    else
+        warn "Adoptium unavailable - falling back to distribution OpenJDK packages."
+        rm -f /etc/apt/sources.list.d/adoptium.list
+        apt-get update -qq || true
+    fi
+else
+    ADOPTIUM_OK=1
 fi
 
-# Install all Java versions
+# Java is needed to RUN Minecraft servers, not to run the manager, so a version
+# that cannot be installed is reported but never aborts the install.
+JAVA_MISSING=""
 for JAVA_VER in 8 11 17 21 25; do
+    if ls /usr/lib/jvm/ 2>/dev/null | grep -qi "java-${JAVA_VER}\|temurin-${JAVA_VER}"; then
+        log "Java $JAVA_VER already present."
+        continue
+    fi
     log "Installing Java $JAVA_VER..."
-    if apt-cache search "temurin-${JAVA_VER}-jdk" 2>/dev/null | grep -q "temurin"; then
-        apt-get install -y -qq "temurin-${JAVA_VER}-jdk" 2>/dev/null || warn "Java $JAVA_VER (Temurin) not available, trying alternatives..."
+    if [ "$ADOPTIUM_OK" = "1" ] && apt-cache search "temurin-${JAVA_VER}-jdk" 2>/dev/null | grep -q temurin; then
+        apt-get install -y -qq "temurin-${JAVA_VER}-jdk" 2>/dev/null || JAVA_MISSING="$JAVA_MISSING $JAVA_VER"
+    elif apt-cache search "openjdk-${JAVA_VER}-jdk" 2>/dev/null | grep -q openjdk; then
+        apt-get install -y -qq "openjdk-${JAVA_VER}-jdk" 2>/dev/null || JAVA_MISSING="$JAVA_MISSING $JAVA_VER"
+    else
+        JAVA_MISSING="$JAVA_MISSING $JAVA_VER"
     fi
 done
-
-# Fallback: install OpenJDK from default repos
-for JAVA_VER in 8 11 17 21 25; do
-    if ! command -v "java$JAVA_VER" &>/dev/null && ! ls /usr/lib/jvm/ 2>/dev/null | grep -qi "java-$JAVA_VER\|temurin-$JAVA_VER"; then
-        log "Trying OpenJDK $JAVA_VER from default repos..."
-        if apt-cache search "openjdk-${JAVA_VER}-jdk" 2>/dev/null | grep -q "openjdk"; then
-            apt-get install -y -qq "openjdk-${JAVA_VER}-jdk" 2>/dev/null || warn "OpenJDK $JAVA_VER not available"
-        fi
-    fi
-done
-
-
-# Ensure Java 21 is available for Minecraft 1.20.5+
-if ! ls /usr/lib/jvm/ 2>/dev/null | grep -qi "21"; then
-    log "Installing Java 21 (required for Minecraft 1.20.5+)..."
-    apt-get install -y -qq openjdk-21-jdk-headless 2>/dev/null || warn "Java 21 not available in repos"
-fi
-# Install Java 8 specifically (often needed for old mods)
-if ! ls /usr/lib/jvm/ 2>/dev/null | grep -qi "8"; then
-    log "Installing Java 8 (for legacy Minecraft)..."
-    apt-get install -y -qq openjdk-8-jdk 2>/dev/null || warn "Java 8 not available in repos"
-fi
 
 # List installed Java versions
 log "Installed Java versions:"
 ls /usr/lib/jvm/ 2>/dev/null || echo "  (none found)"
+if [ -n "$JAVA_MISSING" ]; then
+    warn "Java not available for:$JAVA_MISSING - servers needing those versions will not start."
+fi
 echo ""
 
 # Set default Java to 17 (most common for modern Minecraft)
@@ -144,15 +157,22 @@ if ls /usr/lib/jvm/ 2>/dev/null | grep -qi "17"; then
 fi
 
 # ============================================================
-# 4. Install Rust (for building from source, optional)
+# 4. Rust toolchain (only when a source build is needed)
 # ============================================================
-if ! command -v cargo &>/dev/null; then
-    log "Installing Rust toolchain (for building from source)..."
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable 2>/dev/null || warn "Rust install failed (not required if using pre-built binary)"
+# Installing Rust unconditionally costs ~500 MB and several minutes on every
+# install, so it is deferred to section 7's build-from-source fallback.
+install_rust() {
+    if command -v cargo &>/dev/null; then
+        return 0
+    fi
+    log "Installing Rust toolchain (needed to build from source)..."
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable 2>/dev/null || return 1
     if [ -f "$HOME/.cargo/env" ]; then
+        # shellcheck disable=SC1091
         source "$HOME/.cargo/env"
     fi
-fi
+    command -v cargo >/dev/null
+}
 
 # ============================================================
 # 5. Create application user
@@ -174,6 +194,13 @@ mkdir -p "$APP_DIR/backups"
 # ============================================================
 # 7. Install application binary
 # ============================================================
+# Overwriting a running executable fails with ETXTBSY ("Text file busy"), so
+# stop the service first; section 12 starts it again.
+if systemctl is-active --quiet mc-web-manager 2>/dev/null; then
+    log "Stopping mc-web-manager before replacing the binary..."
+    systemctl stop mc-web-manager
+fi
+
 # Download URL (set via env var or auto-detect from GitHub)
 BINARY_URL="${MC_BINARY_URL:-}"
 
@@ -215,7 +242,8 @@ elif [ -n "$BINARY_URL" ]; then
     chmod +x "$APP_DIR/$APP_NAME"
 else
     warn "No pre-built binary found. Building from source..."
-    if [ -d "$PARENT_DIR/Cargo.toml" ] || [ -f "$PARENT_DIR/Cargo.toml" ]; then
+    install_rust || err "No binary and Rust could not be installed. Provide mc-web-manager or a Rust toolchain."
+    if [ -f "$PARENT_DIR/Cargo.toml" ]; then
         cd "$PARENT_DIR"
         cargo build --release
         cp "target/release/mc-web-manager" "$APP_DIR/$APP_NAME"
@@ -272,7 +300,11 @@ Environment="RUST_LOG=info"
 Environment="PORT=$SERVICE_PORT"
 
 # Security
-NoNewPrivileges=true
+# NoNewPrivileges is deliberately NOT enabled: the in-app Auto Start toggle and
+# the self-update restart invoke systemctl through sudo, and NoNewPrivileges
+# blocks setuid escalation entirely, which makes both silently fail with
+# "The no new privileges flag is set, which prevents sudo from running as root".
+# (No backticks in this comment - the unit heredoc below is unquoted.)
 ProtectSystem=strict
 ReadWritePaths=$APP_DIR $DATA_DIR $LOG_DIR /tmp
 PrivateTmp=true
