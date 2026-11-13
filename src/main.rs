@@ -1,0 +1,7803 @@
+mod models;
+mod frontend;
+use models::*;
+use frontend::*;
+
+use actix_web::{web, App, HttpResponse, HttpServer, Responder};
+use actix_web::body::BoxBody;
+use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::middleware::{from_fn, Next};
+use actix_web::Error;
+use actix_cors::Cors;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::collections::HashMap;
+use uuid::Uuid;
+use std::fs;
+use std::io::Read;
+use zip::ZipArchive;
+use sha2::{Digest, Sha256};
+
+
+
+
+
+
+async fn index() -> impl Responder {
+    HttpResponse::Ok()
+        .content_type("text/html")
+        .body(HTML_LOGIN.replace("__VERSION__", MANAGER_VERSION))
+}
+
+
+
+pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Server Details - Minepanel</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+            --bg: #0f172a;
+            --bg-dark: #020617;
+            --bg-card: #1e293b;
+            --border: #334155;
+            --text: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent-green: #22c55e;
+            --accent-blue: #3b82f6;
+            --accent-red: #ef4444;
+        }
+        /* ---- Scrollbars (up/down) ---- */
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb {
+            background: var(--border);
+            border-radius: 6px;
+            border: 2px solid transparent;
+            background-clip: padding-box;
+        }
+        ::-webkit-scrollbar-thumb:hover { background: #475569; background-clip: padding-box; }
+        ::-webkit-scrollbar-corner { background: transparent; }
+        html { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+        .terminal-body::-webkit-scrollbar-track { background: #0a0a0a; }
+        .terminal-body::-webkit-scrollbar-thumb { background: #334155; }
+        .terminal-body::-webkit-scrollbar-thumb:hover { background: #475569; }
+        .terminal-body { scrollbar-color: #334155 #0a0a0a; }
+
+
+        body {
+            touch-action: manipulation;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg-dark);
+            color: var(--text);
+            overflow-x: hidden;
+        }
+
+        .top-bar {
+            background: var(--bg-card);
+            border-bottom: 1px solid var(--border);
+            padding: 0.75rem 1.5rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 60px;
+            z-index: 100;
+        }
+
+        .top-bar-left { display: flex; align-items: center; gap: 0.75rem; }
+        .top-bar-left h1 {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--text);
+            margin: 0;
+        }
+        .grass-block {
+            width: 18px; height: 18px;
+            flex-shrink: 0;
+            filter: drop-shadow(0 0 4px rgba(74, 222, 128, 0.4));
+        }
+
+        .back-btn {
+            background: none; border: none; color: var(--text-muted);
+            cursor: pointer; font-size: 0.85rem; padding: 0.25rem;
+        }
+
+        /* Mobile dropdown menu button */
+        .mobile-menu-btn {
+            display: none;
+            background: none;
+            border: none;
+            color: var(--text);
+            font-size: 1.5rem;
+            cursor: pointer;
+            padding: 0.25rem 0.5rem;
+            margin-right: 0.5rem;
+            -webkit-tap-highlight-color: transparent;
+            line-height: 1;
+        }
+        @media (max-width: 768px) {
+            .mobile-menu-btn { display: block; }
+        }
+
+        /* Mobile dropdown menu */
+        .mobile-menu-overlay {
+            display: none;
+            position: fixed;
+            top: 60px;
+            left: 0;
+            width: 100%;
+            height: calc(100% - 60px);
+            background: rgba(0,0,0,0.5);
+            z-index: 199;
+        }
+        .mobile-menu-overlay.active { display: block; }
+
+        .mobile-menu-dropdown {
+            display: none;
+            position: fixed;
+            top: 60px;
+            left: 0;
+            right: 0;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-top: none;
+            border-radius: 0 0 10px 10px;
+            padding: 0.4rem;
+            z-index: 201;
+            min-width: auto;
+            max-height: 65vh;
+            overflow-y: auto;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            -webkit-overflow-scrolling: touch;
+        }
+        .mobile-menu-dropdown.active { display: block; }
+
+        .mobile-menu-item {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.6rem 0.75rem;
+            border-radius: 6px;
+            cursor: pointer;
+            color: var(--text);
+            font-size: 0.85rem;
+            transition: background 0.2s;
+        }
+        .mobile-menu-item:hover, .mobile-menu-item:active {
+            background: rgba(34, 197, 94, 0.1);
+        }
+        .mobile-menu-item.active {
+            background: rgba(34, 197, 94, 0.15);
+            color: var(--accent-green);
+        }
+
+        .mobile-server-item {
+            display: flex; align-items: center; gap: 0.6rem;
+            padding: 0.55rem 0.7rem; border-radius: 8px; cursor: pointer;
+            transition: background 0.2s;
+        }
+        .mobile-server-item:hover { background: rgba(34, 197, 94, 0.1); }
+        .mobile-server-item .server-dot { width: 10px; height: 10px; }
+        .mobile-server-item .server-dot.running { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); }
+        .mobile-server-item .server-dot.stopped { background: #94a3b8; }
+        .mobile-server-item .server-name { font-size: 0.9rem; }
+        .mobile-server-item .server-status { font-size: 0.7rem; }
+        .mobile-servers-empty { color: var(--text-muted); font-size: 0.8rem; padding: 0.4rem 0.7rem; }
+        .mobile-menu-section {
+            padding: 0.4rem 0.75rem 0.2rem;
+            font-size: 0.65rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            font-weight: 600;
+        }
+        .mobile-menu-divider {
+            height: 1px;
+            background: var(--border);
+            margin: 0.35rem 0;
+        }
+        .back-btn:hover { color: var(--text); }
+
+        .server-selector {
+            background: var(--bg); border: 1px solid var(--border);
+            border-radius: 6px; color: var(--text);
+            padding: 0.25rem 0.6rem; font-size: 0.8rem; cursor: pointer;
+        }
+        .server-selector:hover { border-color: var(--accent-blue); }
+
+        .top-bar-right { display: flex; align-items: center; gap: 1.5rem; }
+
+        .notification {
+            width: 16px; height: 16px; background: var(--accent-red);
+            border-radius: 50%; color: #fff; font-size: 0.6rem;
+            font-weight: 700; display: flex; align-items: center;
+            justify-content: center;
+        }
+
+        .user-profile {
+            display: flex; align-items: center; gap: 0.5rem;
+            cursor: pointer; padding: 0.25rem 0.5rem; border-radius: 4px;
+        }
+        .user-profile:hover { background: rgba(255,255,255,0.05); }
+
+        .user-avatar {
+            width: 32px; height: 32px; border-radius: 50%;
+            background: var(--accent-blue); color: #fff;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.8rem; font-weight: 600;
+        }
+
+        .user-info { text-align: right; }
+        .user-name { font-size: 0.85rem; color: var(--text); }
+        .user-role { font-size: 0.75rem; color: var(--text-muted); }
+
+        /* Fixed sidebar - full height */
+        .sidebar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            bottom: 0;
+            width: 260px;
+            background: var(--bg-dark);
+            border-right: 1px solid var(--border);
+            overflow-y: auto;
+            padding-top: 60px;
+            z-index: 50;
+        }
+
+        .sidebar-section { padding: 1rem; }
+
+        .sidebar-section h2 {
+            font-size: 0.7rem; color: var(--text-muted);
+            text-transform: uppercase; letter-spacing: 0.08em;
+            margin-bottom: 0.75rem; font-weight: 600;
+        }
+
+        .nav-item {
+            display: flex; align-items: center; gap: 0.5rem;
+            padding: 0.5rem 0.6rem; border-radius: 6px;
+            cursor: pointer; color: var(--text-muted);
+            font-size: 0.8rem; margin-bottom: 0.2rem;
+            transition: all 0.2s; white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis;
+        }
+        .nav-item:hover { background: var(--bg-card); color: var(--text); }
+        .nav-item.active {
+            background: rgba(74, 222, 128, 0.1);
+            color: var(--accent-green);
+            border-left: 3px solid var(--accent-green);
+        }
+        .nav-item svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+        .servers-section { margin-top: 0.5rem; }
+
+        .servers-header {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 0.75rem;
+            margin-bottom: 0.5rem;
+        }
+
+        .servers-header-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            width: 100%;
+        }
+
+        .servers-header h2 {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            font-weight: 600;
+            margin: 0;
+        }
+
+        .refresh-btn {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+            font-size: 1rem;
+            padding: 0.25rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: color 0.2s;
+        }
+
+        .refresh-btn:hover {
+            color: var(--accent-green);
+        }
+
+        .add-server-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.5rem;
+            background: var(--accent-green);
+            color: #000;
+            border: none;
+            border-radius: 6px;
+            padding: 0.5rem 1rem;
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+            min-height: 40px;
+            width: 100%;
+        }
+
+        .add-server-btn:hover {
+            background: #3fcf70;
+        }
+
+        .add-server-btn svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        .server-item {
+            display: flex; align-items: center; gap: 0.5rem;
+            padding: 0.5rem 0.75rem; border-radius: 6px;
+            cursor: pointer; margin-bottom: 0.25rem;
+            transition: all 0.2s;
+        }
+        .server-item:hover { background: var(--bg-card); }
+        .server-item.active {
+            background: rgba(74, 222, 128, 0.1);
+            border-left: 3px solid var(--accent-green);
+        }
+        .server-item .server-icon {
+            width: 28px; height: 28px; flex-shrink: 0;
+            filter: drop-shadow(0 0 4px rgba(34, 197, 94, 0.3));
+        }
+        .server-info { flex: 1; }
+        .server-status {
+            font-size: 0.7rem;
+            padding: 0.15rem 0.5rem;
+            border-radius: 4px;
+            font-weight: 600;
+        }
+        .server-status.online, .server-status.running {
+            background: rgba(34, 197, 94, 0.15);
+            color: var(--accent-green);
+        }
+        .server-status.stopped {
+            background: rgba(100, 116, 139, 0.15);
+            color: #94a3b8;
+        }
+        .server-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .server-dot.online, .server-dot.running { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green); }
+        .server-dot.stopped { background: #94a3b8; }
+        .server-name {
+            font-size: 0.8rem; color: var(--text);
+            font-weight: 500; white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis;
+        }
+
+        .sidebar-footer { padding: 1rem; border-top: 1px solid var(--border); }
+
+        .user-card {
+            display: flex; align-items: center; gap: 0.5rem;
+            padding: 0.5rem; background: var(--bg-card);
+            border-radius: 6px; margin-bottom: 0.75rem;
+        }
+        .user-card .user-avatar {
+            width: 24px; height: 24px; font-size: 0.75rem;
+        }
+        .user-card .user-name { font-size: 0.75rem; }
+        .user-card .user-role { font-size: 0.65rem; }
+
+        .bottom-actions { display: flex; gap: 0.5rem; }
+        .bottom-actions button {
+            flex: 1; padding: 0.5rem; background: transparent;
+            border: 1px solid var(--border); border-radius: 4px;
+            color: var(--text-muted); font-size: 0.7rem;
+            cursor: pointer;
+        }
+        .bottom-actions button:hover {
+            background: var(--bg-card); color: var(--text);
+        }
+
+        .main-content {
+            margin-left: 260px;
+            padding: 2rem;
+            padding-top: 75px;
+            min-height: 100vh;
+            background: var(--bg-dark);
+            overflow-y: auto;
+            position: relative;
+        }
+
+        .main-content::before {
+            content: ""; position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: url('https://images.unsplash.com/photo-1587573089734-599ae657684e?w=1920&q=80') center/cover no-repeat;
+            filter: blur(8px) brightness(0.25);
+            z-index: -1; opacity: 0.5;
+        }
+
+        .page-header { margin-bottom: 2rem; }
+        .page-header h1 {
+            font-size: 1.25rem; font-weight: 600;
+            margin-bottom: 0.25rem; color: var(--text);
+        }
+        .page-header .uuid {
+            font-size: 0.75rem; color: var(--text-muted);
+            font-family: monospace;
+        }
+
+        .status-grid {
+            display: grid; grid-template-columns: 1fr 1fr;
+            gap: 1rem; margin-bottom: 1.5rem;
+        }
+
+        .status-card {
+            background: var(--bg-card); border: 1px solid var(--border);
+            border-radius: 8px; padding: 1rem;
+        }
+        .status-card h3 {
+            font-size: 0.8rem; color: var(--text-muted);
+            text-transform: uppercase; letter-spacing: 0.05em;
+            margin-bottom: 0.75rem; font-weight: 600;
+            padding-bottom: 0.5rem; border-bottom: 1px solid var(--border);
+        }
+        .status-row {
+            display: flex; justify-content: space-between;
+            margin-bottom: 0.5rem; font-size: 0.85rem;
+        }
+        .status-row .label { color: var(--text-muted); }
+        .status-row .value { color: var(--text); font-weight: 500; }
+        .status-online { color: var(--accent-green); font-weight: 600; }
+
+        .server-type-badge {
+            display: inline-block; padding: 0.15rem 0.5rem;
+            background: rgba(168, 85, 247, 0.15); color: #a855f7;
+            border-radius: 4px; font-size: 0.7rem; font-weight: 600;
+            margin-top: 0.25rem;
+        }
+
+        .tabs {
+            display: flex; gap: 0.35rem; margin-bottom: 1.5rem;
+            flex-wrap: wrap;
+        }
+        .tab {
+            padding: 0.5rem 0.9rem; background: transparent;
+            border: none; border-radius: 8px;
+            color: var(--text-muted); font-size: 0.8rem;
+            cursor: pointer; transition: all 0.2s;
+        }
+        .tab:hover { color: var(--text); background: rgba(148, 163, 184, 0.12); }
+        .tab.active {
+            color: #ffffff;
+            background: #2b3648;
+        }
+        .tab.active:hover { color: #ffffff; background: #2b3648; }
+        .tab svg { width: 14px; height: 14px; margin-right: 0.35rem; vertical-align: middle; }
+
+        .terminal-card {
+            background: var(--bg-card); border: 1px solid var(--border);
+            border-radius: 8px; overflow: hidden; margin-bottom: 1rem;
+            width: 100%; max-width: 100%; box-sizing: border-box;
+        }
+        .terminal-header {
+            background: var(--bg-dark); padding: 0.6rem 1rem;
+            border-bottom: 1px solid var(--border);
+            display: flex; align-items: center; gap: 0.5rem;
+        }
+        .terminal-header .tab-icon { width: 14px; height: 14px; }
+        .terminal-header span {
+            flex: 1; font-size: 0.8rem; color: var(--text-muted);
+        }
+        .terminal-body {
+            background: #000; padding: 1rem;
+            font-family: 'Courier New', 'Consolas', monospace;
+            font-size: 0.75rem; color: #e2e8f0;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            height: 600px; overflow-y: auto;
+            overflow-x: hidden;
+            width: 100%; max-width: 100%; box-sizing: border-box;
+        }
+        .terminal-input-row {
+            display: flex; gap: 0.5rem;
+            padding: 0.75rem 1rem; border-top: 1px solid var(--border);
+            background: var(--bg-dark);
+        }
+        .terminal-input {
+            flex: 1 1 auto; min-width: 0; background: #f8fafc; border: 1px solid var(--border);
+            border-radius: 4px; color: #000;
+            padding: 0.4rem 0.75rem; font-family: inherit;
+            font-size: 0.8rem;
+        }
+        .terminal-input::placeholder { color: #64748b; }
+        .send-btn {
+            background: var(--accent-green); color: #fff; border: none;
+            border-radius: 4px; padding: 0.4rem 1rem;
+            font-size: 0.8rem; cursor: pointer; white-space: nowrap;
+        }
+        .send-btn:hover { background: #16a34a; }
+
+        .control-buttons { display: flex; gap: 0.5rem; margin-top: 1rem; }
+        .control-btn {
+            padding: 0.5rem 1.25rem; border-radius: 6px;
+            font-family: inherit; font-size: 0.8rem;
+            font-weight: 500; cursor: pointer; border: none;
+            transition: all 0.2s; min-width: 100px;
+        }
+        .control-btn.start { background: var(--accent-blue); color: #fff; }
+        .control-btn.start:hover { background: #2563eb; }
+        .control-btn.restart { background: var(--bg-card);
+            border: 1px solid var(--border); color: var(--text); }
+        .control-btn.restart:hover { background: #1e293b; }
+        .control-btn.stop { background: var(--accent-red); color: #fff; }
+        .control-btn.stop:hover { background: #dc2626; }
+        .control-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        .tab-section { display: none; }
+        .tab-section.active { display: block; }
+
+        .empty-state {
+            background: var(--bg-card); border: 1px solid var(--border);
+            border-radius: 8px; padding: 2rem;
+            text-align: center; color: var(--text-muted);
+        }
+
+        @media (max-width: 768px) {
+            .sidebar { display: none; }
+            .mobile-back-btn { display: flex; }
+            .main-content { margin-left: 0; padding-top: 75px; padding-bottom: 5rem; }
+            .top-bar { position: fixed; top: 0; left: 0; right: 0; height: 60px; z-index: 100; }
+            .mobile-back-btn { position: fixed; bottom: 1rem; left: 1rem; z-index: 200; }
+            .modal-overlay { padding: 0; align-items: stretch; }
+            .modal-content {
+                width: 100%;
+                max-width: 100%;
+                max-height: 100vh;
+                border-radius: 0;
+                margin: 0;
+            }
+            .modal-header { padding: 0.75rem 1rem; }
+            .modal-body { padding: 1rem; }
+            .modal-footer { padding: 0.75rem 1rem; flex-wrap: wrap; }
+            .modal-footer button { flex: 1; min-width: 120px; }
+            /* Better scrolling */
+            .modal-body, .main-content, .sidebar {
+                -webkit-overflow-scrolling: touch;
+            }
+            /* Drop zone */
+            .drop-zone { padding: 0.75rem; font-size: 0.85rem; }
+            /* Mobile menu dropdown - better spacing */
+            .mobile-menu-dropdown {
+                left: 0;
+                right: 0;
+                min-width: auto;
+                max-height: 70vh;
+                padding: 0.5rem;
+            }
+            .mobile-menu-item {
+                padding: 0.65rem 0.85rem;
+                font-size: 0.9rem;
+                min-height: 40px;
+            }
+            .mobile-menu-section {
+                padding: 0.5rem 0.75rem 0.25rem;
+                font-size: 0.7rem;
+            }
+            .mobile-menu-divider {
+                margin: 0.5rem 0;
+            }
+            /* Terminal improvements */
+            .terminal-body { height: 250px; font-size: 0.7rem; }
+            .terminal-input-row { flex-direction: column; gap: 0.5rem; }
+            .terminal-input { width: 100%; font-size: 16px; }
+            .send-btn { width: 100%; min-height: 44px; }
+            .control-buttons { flex-direction: column; gap: 0.5rem; }
+            .control-btn { width: 100%; padding: 0.6rem; }
+            /* Progress */
+            .progress-bar-container { height: 8px; }
+            /* Tabs - better mobile spacing */
+            .tabs { margin-bottom: 1rem; padding-bottom: 0.5rem; gap: 0.35rem; }
+            .tab { padding: 0.5rem 0.75rem; font-size: 0.85rem; min-height: 40px; }
+            .tab svg { width: 14px; height: 14px; }
+        }
+
+        @media (max-width: 480px) {
+            .top-bar { padding: 0.5rem 0.75rem; border-bottom: none; }
+            .top-bar-left h1 { font-size: 0.9rem; }
+            .top-bar-right { gap: 0.5rem; }
+            .system-active { display: none; }
+            .nav-item { min-width: 45px; font-size: 0.6rem; }
+            .nav-item svg { width: 16px; height: 16px; }
+            .main-content { padding: 0.5rem; padding-top: 75px; padding-bottom: 70px; }
+            .terminal-body { height: 150px; font-size: 0.65rem; }
+            .status-card { padding: 0.5rem; }
+            .control-btn { padding: 0.6rem 0.75rem; font-size: 0.8rem; }
+            .file-item { grid-template-columns: 1fr; gap: 0.25rem; }
+            .page-header h1 { font-size: 1rem; }
+            /* Tabs - tighter on small phones */
+            .tabs { margin-bottom: 0.75rem; padding-bottom: 0.35rem; gap: 0.25rem; }
+            .tab { padding: 0.4rem 0.6rem; font-size: 0.75rem; min-height: 36px; }
+            .tab svg { width: 12px; height: 12px; }
+            /* Terminal input row - stack on mobile */
+            .terminal-input-row { flex-direction: column; gap: 0.5rem; }
+            .terminal-input { width: 100%; font-size: 16px; }
+            .send-btn { width: 100%; padding: 0.75rem; min-height: 44px; }
+            /* Control buttons - full width on mobile */
+            .control-buttons { flex-direction: column; gap: 0.5rem; }
+            .control-btn { width: 100%; padding: 0.75rem; min-height: 44px; font-size: 0.9rem; }
+            /* Terminal header */
+            .terminal-header { padding: 0.5rem 0.75rem; font-size: 0.8rem; }
+            /* Status grid */
+            .status-grid { gap: 0.5rem; }
+            .status-row { font-size: 0.8rem; padding: 0.25rem 0; }
+            /* Drop zone */
+            .drop-zone { padding: 0.5rem; font-size: 0.8rem; min-height: 44px; }
+        }
+    
+        .btn-secondary {
+            background: rgba(34, 197, 94, 0.1);
+            color: var(--accent-green);
+            border: 1px solid rgba(34, 197, 94, 0.3);
+        }
+        .btn-danger {
+            background: rgba(220, 38, 38, 0.1);
+            color: #ef4444;
+            border: 1px solid rgba(220, 38, 38, 0.3);
+        }
+        .btn-danger-outline {
+            background: rgba(220, 38, 38, 0.12);
+            color: #ef4444;
+            border: 1px solid rgba(220, 38, 38, 0.55);
+        }
+        .btn-danger-outline:hover { background: rgba(220, 38, 38, 0.24); }
+
+        .server-hero {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.25rem;
+        }
+        .server-hero-main { flex: 1; min-width: 260px; }
+        .server-hero-title {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        .server-hero-title h1 {
+            font-size: 1.6rem;
+            font-weight: 700;
+            color: var(--text);
+            margin: 0;
+        }
+        .server-subtitle {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            margin-top: 0.35rem;
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+        }
+        .hero-actions {
+            display: flex;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+            align-items: center;
+            margin-bottom: 1.5rem;
+        }
+        .hero-actions .hero-start { display: none; }
+        .stat-cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 0.75rem;
+            margin-bottom: 1.5rem;
+        }
+        .stat-box {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 0.75rem 0.9rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.2rem;
+        }
+        .stat-box-label {
+            font-size: 0.65rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            font-weight: 600;
+        }
+        .stat-box-value {
+            font-size: 1.05rem;
+            font-weight: 600;
+            color: var(--text);
+        }
+        .stat-box-bar {
+            height: 5px;
+            background: var(--border);
+            border-radius: 3px;
+            margin-top: 0.4rem;
+            overflow: hidden;
+        }
+        .stat-box-bar > div {
+            height: 100%;
+            width: 0%;
+            background: var(--accent-green);
+            transition: width 0.4s;
+        }
+        @media (max-width: 768px) {
+            .stat-cards { grid-template-columns: repeat(2, 1fr); }
+            .stat-box:last-child { grid-column: 1 / -1; }
+            .server-hero-title h1 { font-size: 1.3rem; }
+            .top-bar-left h1 { font-size: 0.95rem; }
+        }
+        .btn-sm {
+            padding: 0.35rem 0.75rem;
+            font-size: 0.8rem;
+        }
+        .file-item {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            align-items: center;
+            gap: 1rem;
+            padding: 0.75rem 1rem;
+            border-radius: 8px;
+            margin-bottom: 0.35rem;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            transition: all 0.15s;
+        }
+        .file-item:hover {
+            background: var(--bg-hover);
+            border-color: var(--accent-green);
+        }
+        .file-item-info {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex: 1;
+            min-width: 0;
+        }
+        .file-item-name {
+            font-size: 0.9rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            color: var(--text);
+        }
+        .file-item-actions {
+            display: flex;
+            gap: 0.5rem;
+            flex-shrink: 0;
+            margin-left: auto;
+            padding-left: 1rem;
+        }
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.7);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+        }
+        .modal-overlay.active {
+            display: flex;
+        }
+        .modal-content {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            width: 90%;
+            max-width: 800px;
+            max-height: 80vh;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+        }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1rem 1.5rem;
+            border-bottom: 1px solid var(--border);
+        }
+        .modal-close {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            font-size: 1.5rem;
+            cursor: pointer;
+            padding: 0;
+            line-height: 1;
+        }
+        .modal-close:hover {
+            color: var(--text);
+        }
+        .modal-body {
+            padding: 1.5rem;
+            flex: 1;
+            overflow: auto;
+        }
+        .modal-footer {
+            padding: 1rem 1.5rem;
+            border-top: 1px solid var(--border);
+            display: flex;
+            justify-content: flex-end;
+            gap: 0.5rem;
+        }
+        .breadcrumb {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 1rem;
+            font-size: 0.85rem;
+            color: var(--text-muted);
+        }
+        .breadcrumb span {
+            cursor: pointer;
+        }
+        .breadcrumb .sep {
+            color: var(--text-muted);
+            cursor: default;
+        }
+        .breadcrumb span:hover {
+            color: var(--accent-green);
+        }
+
+        .btn {
+            padding: 0.5rem 1rem;
+            border-radius: 6px;
+            font-family: inherit;
+            font-size: 0.85rem;
+            font-weight: 500;
+            cursor: pointer;
+            border: none;
+            transition: all 0.2s;
+        }
+        .btn-primary {
+            background: var(--accent-green);
+            color: #000;
+        }
+        .btn-primary:hover {
+            background: #16a34a;
+        }
+</style>
+</head>
+<body>
+    <div class="top-bar">
+        <div class="top-bar-left">
+            <button class="mobile-menu-btn" onclick="toggleMobileMenu()" aria-label="Menu">☰</button>
+            <svg class="grass-block" viewBox="0 0 24 24" fill="#4ade80"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <h1>Minepanel</h1>
+        </div>
+        <div class="top-bar-right">
+            <div class="user-profile" onclick="toggleUserMenu()">
+                <div class="user-avatar">A</div>
+                <div class="user-info">
+                    <div class="user-name">Admin</div>
+                    <div class="user-role">Administrator</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Sidebar (fixed, full height) -->
+    <aside class="sidebar">
+            <div class="sidebar-section">
+                <h2>NAVIGATION</h2>
+                <div class="nav-item" onclick="window.location.href='/dashboard#dashboard'">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+                    Dashboard
+                </div>
+                <div class="nav-item active" onclick="window.location.href='/dashboard#servers'">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M6 6h12M6 12h12M6 18h12"/></svg>
+                    Servers
+                </div>
+                <div class="nav-item" onclick="window.location.href='/dashboard#templates'">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                    Templates
+                </div>
+                <div class="nav-item" onclick="window.location.href='/dashboard#settings'">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    Settings
+                </div>
+            </div>
+            <div class="sidebar-section">
+                <div class="servers-header">
+                    <div class="servers-header-top">
+                        <h2>SERVERS</h2>
+                        <button class="refresh-btn" onclick="loadServers()" title="Refresh">⟳</button>
+                    </div>
+                    <button class="add-server-btn" onclick="openCreateModal()">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span>Create New Server</span>
+                    </button>
+                </div>
+                <div id="sidebarServers">
+                    <!-- Servers populated by JS -->
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <div id="message"></div>
+            <div class="server-hero">
+                <div class="server-hero-main">
+                    <div class="server-hero-title">
+                        <h1 id="serverNameDisplay">Server</h1>
+                        <span class="server-status stopped" id="statusDisplay">● Stopped</span>
+                    </div>
+                    <div class="server-subtitle" id="serverSubtitle">Minecraft Server · minecraft-java · v1.20.1 · UUID —</div>
+                </div>
+            </div>
+
+            <div class="stat-cards">
+                <div class="stat-box">
+                    <span class="stat-box-label">Uptime</span>
+                    <span class="stat-box-value" id="uptimeDisplay">—</span>
+                </div>
+                <div class="stat-box">
+                    <span class="stat-box-label">Players</span>
+                    <span class="stat-box-value" id="playersDisplay">0 / 20</span>
+                </div>
+                <div class="stat-box">
+                    <span class="stat-box-label">CPU</span>
+                    <span class="stat-box-value" id="cpuDisplay">0.0%</span>
+                    <div class="stat-box-bar"><div id="cpuBar"></div></div>
+                </div>
+                <div class="stat-box">
+                    <span class="stat-box-label">Memory</span>
+                    <span class="stat-box-value" id="memoryDisplay">0 MB</span>
+                    <div class="stat-box-bar"><div id="memoryBar"></div></div>
+                </div>
+                <div class="stat-box">
+                    <span class="stat-box-label">Started</span>
+                    <span class="stat-box-value" id="startedDisplay">—</span>
+                </div>
+            </div>
+
+                <div class="hero-actions">
+                    <button class="btn btn-primary hero-start" onclick="startServer()">Start</button>
+                    <button class="btn btn-secondary hero-restart" onclick="restartServer()">Restart</button>
+                    <button class="btn btn-danger hero-stop" onclick="stopServer()">Stop</button>
+                    <button class="btn btn-danger-outline" id="heroDeleteBtn" onclick="deleteServer()">Delete</button>
+                </div>
+
+            <div class="tabs">
+                <button class="tab active" onclick="switchTab(event, 'terminal')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 11 11 4 5"/><polyline points="20 17 13 11 20 5"/></svg>Terminal
+                </button>
+                <button class="tab" onclick="switchTab(event, 'logs')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Logs
+                </button>
+                <button class="tab" onclick="switchTab(event, 'schedule')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Schedule
+                </button>
+                <button class="tab" onclick="switchTab(event, 'backup')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Backup
+                </button>
+                <button class="tab" onclick="switchTab(event, 'files')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Files
+                </button>
+                <button class="tab" onclick="switchTab(event, 'config')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Config
+                </button>
+                <button class="tab" onclick="switchTab(event, 'players')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Players
+                </button>
+                <button class="tab" onclick="switchTab(event, 'metrics')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>Metrics
+                </button>
+                <button class="tab" onclick="switchTab(event, 'webhooks')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 19h14"/><path d="M5 5h14"/><path d="M5 10h14"/><path d="M5 15h14"/></svg>Webhooks
+                </button>
+                <button class="tab" onclick="switchTab(event, 'update')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v5h5"/><path d="M4 4c7 1.612 12 7.551 12 14"/><path d="M20 20v-5h-5"/></svg>Updates
+                </button>
+            </div>
+
+            <div id="section-terminal" class="tab-section active">
+                <div class="terminal-card">
+                    <div class="terminal-header">
+                        <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 11 11 4 5"/><polyline points="20 17 13 11 20 5"/></svg>
+                        <span>Server console</span>
+                    </div>
+                    <div class="terminal-body" id="terminalBody"></div>
+                    <div class="terminal-input-row">
+                        <input type="text" class="terminal-input" placeholder="Type a command, e.g. say hello" id="terminalInput">
+                        <button class="send-btn" onclick="sendCommand()">Send</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="section-logs" class="tab-section">
+                <div style="padding:1rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+                        <h3>Server Logs</h3>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:1rem;margin-bottom:1rem;align-items:center;">
+                        <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;flex:1;min-width:250px;">
+                            <label style="font-size:0.85rem;white-space:nowrap;">Log file:</label>
+                            <select id="logFileSelector" onchange="loadSelectedLog()" style="flex:1;min-width:150px;padding:0.4rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;"></select>
+                            <button class="btn btn-secondary btn-sm" onclick="loadLogs()">Refresh</button>
+                        </div>
+                        <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;flex:1;min-width:200px;">
+                            <label style="font-size:0.85rem;white-space:nowrap;">Max logs:</label>
+                            <input type="number" id="maxLogsInput" min="1" max="100" placeholder="10" style="width:80px;padding:0.4rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                            <label style="font-size:0.85rem;white-space:nowrap;">Delete older than (days, 0=off):</label>
+                            <input type="number" id="removeOldLogsInput" min="0" max="365" placeholder="0" style="width:80px;padding:0.4rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                            <button class="btn btn-primary btn-sm" onclick="saveLogsConfig()">Save</button>
+                        </div>
+                    </div>
+                    <div class="terminal-card" style="display: flex; flex-direction: column; max-height: 70vh;">
+                        <div class="terminal-header" style="flex-shrink: 0;">
+                            <span id="currentLogName">Console Output</span>
+                            <span style="color: var(--text-muted);" id="logLineCount"></span>
+                        </div>
+                        <div id="logsBody" class="terminal-body" style="flex: 1; overflow-y: auto; min-height: 200px;">Loading logs...</div>
+                    </div>
+                </div>
+            </div>
+            <div id="section-schedule" class="tab-section">
+                <div class="empty-state">
+                    <h3>Schedule</h3>
+                    <p>Scheduled tasks will appear here.</p>
+                    <div id="scheduleList">Loading schedule...</div>
+                </div>
+            </div>
+            <div id="section-backup" class="tab-section">
+                <div style="padding:1rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+                        <h3>Backups</h3>
+                        <button class="btn btn-primary" onclick="createBackup(event)">Create Backup</button>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:1rem;margin-bottom:1.5rem;padding:1rem;background:var(--bg-card);border-radius:8px;">
+                        <div style="flex:1;min-width:200px;">
+                            <label style="font-size:0.85rem;display:block;">Auto Backup Interval (format: 1d:00h:00m:00s, 0=off):</label>
+                            <input type="text" id="backupInterval" placeholder="0d:00h:00m:00s" style="width:100%;padding:0.5rem;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:4px;margin-top:0.25rem;box-sizing:border-box;">
+                        </div>
+                        <div style="flex:1;min-width:200px;">
+                            <label style="font-size:0.85rem;display:block;">Retention (max backups to keep):</label>
+                            <input type="number" id="backupRetention" min="1" max="50" placeholder="5" style="width:100%;padding:0.5rem;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:4px;margin-top:0.25rem;box-sizing:border-box;">
+                        </div>
+                        <div style="flex:1;min-width:150px;display:flex;align-items:flex-end;">
+                            <button class="btn btn-primary" onclick="saveBackupConfig(event)">Save</button>
+                        </div>
+                    </div>
+                    <div id="backupList">Loading backups...</div>
+                </div>
+            </div>
+            <div id="section-files" class="tab-section">
+                <div style="padding:1rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+                        <h3>Server Files</h3>
+                        <div style="display:flex;gap:0.5rem;">
+                            <input type="file" id="fileUploadInput" style="display:none;" onchange="uploadFile()">
+                            <button class="btn btn-secondary" onclick="document.getElementById('fileUploadInput').click()">Upload File</button>
+                            <button class="btn btn-secondary" onclick="extractZip()">Extract Zip</button>
+                            <button class="btn btn-secondary" onclick="createFolder()">New Folder</button>
+                            <button class="btn btn-secondary" onclick="loadFiles()">Refresh</button>
+                        </div>
+                    </div>
+                    <div id="fileBreadcrumb" class="breadcrumb"></div>
+                    <div id="dropZone" style="border:2px dashed var(--border);border-radius:8px;padding:1rem;text-align:center;margin-bottom:1rem;color:var(--text-muted);transition:all 0.2s;" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">
+                        Drag & drop files or folders here to upload
+                    </div>
+                    <div id="filesList">Loading files...</div>
+                </div>
+            </div>
+
+            <!-- File Edit Modal -->
+            <div id="fileEditModal" class="modal-overlay">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h3 id="modalFileName">Edit File</h3>
+                        <button class="modal-close" onclick="closeFileModal()">&times;</button>
+                    </div>
+                    <div class="modal-body">
+                        <textarea id="modalFileEditor" style="width:100%;height:100%;min-height:400px;background:#1a1a1a;color:#e0e0e0;border:1px solid var(--border);padding:1rem;font-family:monospace;font-size:0.85rem;resize:none;" placeholder="File content..."></textarea>
+                    </div>
+                    <div class="modal-footer">
+                        <button class="btn btn-secondary" onclick="closeFileModal()">Cancel</button>
+                        <button class="btn btn-primary" onclick="saveFile()">Save</button>
+                    </div>
+                </div>
+            </div>
+            <div id="section-config" class="tab-section">
+                <div style="padding:1rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+                        <h3>Server Configuration</h3>
+                        <button class="btn btn-primary" onclick="saveServerConfig()">Save Changes</button>
+                    </div>
+                    <div id="configProps">Loading config...</div>
+                </div>
+            </div>
+            <div id="section-players" class="tab-section">
+                <div style="display:flex;gap:0.5rem;margin-bottom:1rem;flex-wrap:wrap;">
+                    <button class="btn btn-secondary btn-sm" onclick="switchPlayerTab('known_players')">Known Players</button>
+                    <button class="btn btn-secondary btn-sm" onclick="switchPlayerTab('whitelist')">Whitelist</button>
+                    <button class="btn btn-secondary btn-sm" onclick="switchPlayerTab('ops')">Ops</button>
+                    <button class="btn btn-secondary btn-sm" onclick="switchPlayerTab('banned_players')">Banned Players</button>
+                    <button class="btn btn-secondary btn-sm" onclick="switchPlayerTab('banned_ips')">Banned IPs</button>
+                </div>
+                <div style="display:flex;gap:0.5rem;margin-bottom:1rem;" id="playerInputRow">
+                    <input type="text" id="playerInput" placeholder="Player name or IP" style="flex:1;padding:0.5rem;border:1px solid var(--border);border-radius:4px;background:var(--bg-card);color:var(--text);">
+                    <button class="btn btn-primary btn-sm" onclick="addPlayer()">Add</button>
+                </div>
+
+                <div id="playerList" style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;min-height:200px;"></div>
+            </div>
+            <div id="section-metrics" class="tab-section">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem;">
+                    <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
+                        <div style="color:var(--text-muted);font-size:0.8rem;">CPU Usage</div>
+                        <div id="metricsCpu" style="font-size:1.5rem;font-weight:600;">0.0%</div>
+                    </div>
+                    <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
+                        <div style="color:var(--text-muted);font-size:0.8rem;">Memory Used</div>
+                        <div id="metricsRam" style="font-size:1.5rem;font-weight:600;">0 GB</div>
+                    </div>
+                    <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
+                        <div style="color:var(--text-muted);font-size:0.8rem;">Memory Usage %</div>
+                        <div id="metricsRamPct" style="font-size:1.5rem;font-weight:600;">0%</div>
+                    </div>
+                    <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
+                        <div style="color:var(--text-muted);font-size:0.8rem;">Players</div>
+                        <div id="metricsPlayers" style="font-size:1.5rem;font-weight:600;">0 / 20</div>
+                    </div>
+                    <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
+                        <div style="color:var(--text-muted);font-size:0.8rem;">Status</div>
+                        <div id="metricsStatus" style="font-size:1.5rem;font-weight:600;">Stopped</div>
+                    </div>
+                </div>
+                <div style="margin-top:1rem;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
+                    <div style="color:var(--text-muted);font-size:0.8rem;margin-bottom:0.5rem;">Usage Over Time</div>
+                    <canvas id="metricsChart" width="1000" height="700" style="width:100%;height:700px;background:#0f172a;border-radius:4px;"></canvas>
+                    <div style="display:flex;gap:1rem;margin-top:0.5rem;font-size:0.75rem;color:var(--text-muted);">
+                        <span><span style="display:inline-block;width:12px;height:12px;background:#4ade80;margin-right:4px;"></span>CPU %</span>
+                        <span><span style="display:inline-block;width:12px;height:12px;background:#60a5fa;margin-right:4px;"></span>RAM %</span>
+                    </div>
+                </div>
+
+            </div>
+            <div id="section-webhooks" class="tab-section">
+                <div style="padding:1rem;">
+                    <h3>Discord Integration</h3>
+                    <div style="margin-bottom:1rem;">
+                        <label>Discord Webhook URL:</label>
+                        <input type="text" id="discordWebhookUrl" placeholder="https://discord.com/api/webhooks/..." style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;margin-top:0.5rem;">
+                    </div>
+                    <div style="display:flex;gap:0.5rem;">
+                        <button class="btn btn-primary" onclick="saveDiscordWebhook(event)">Save Webhook</button>
+                        <button class="btn btn-secondary" onclick="testDiscordWebhook(event)">Test Notification</button>
+                    </div>
+                    <div id="discordStatus" style="margin-top:1rem;color:var(--text-muted);"></div>
+                </div>
+            </div>
+            <div id="section-update" class="tab-section">
+                <div class="page-header"><h1>Update Center</h1><p>Check and update CurseForge modpacks. View available versions, install specific versions, or downgrade.</p></div>
+                <div style="margin-bottom:1rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
+                    <button class="btn btn-primary" onclick="checkAllUpdates(event)">Check All Updates</button>
+                </div>
+                <div id="updateList" style="display:grid;gap:1rem;"></div>
+                <div id="versionSelector" style="display:none;margin-top:1.5rem;padding:1rem;background:var(--bg-card);border-radius:8px;">
+                    <h3 style="margin-bottom:0.75rem;">Version Selector</h3>
+                    <p style="color:var(--text-muted);font-size:0.85rem;margin-bottom:0.75rem;">Select a version to install (upgrade or downgrade):</p>
+                    <div id="versionList" style="display:grid;gap:0.5rem;"></div>
+                </div>
+                <div style="margin-top:1.5rem;padding:1rem;background:var(--bg-card);border-radius:8px;">
+                    <h3 style="margin-bottom:0.75rem;">Auto-Update Check Schedule</h3>
+                    <div style="display:flex;gap:1rem;align-items:end;flex-wrap:wrap;">
+                        <div style="flex:1;min-width:200px;">
+                            <label style="font-size:0.85rem;display:block;">Check interval (minutes, 0=off):</label>
+                            <input type="number" id="updateCheckInterval" min="0" placeholder="0" style="width:100%;padding:0.5rem;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:4px;margin-top:0.25rem;box-sizing:border-box;">
+                        </div>
+                        <button class="btn btn-primary" onclick="saveUpdateConfig(event)">Save</button>
+                    </div>
+                    <p style="color:var(--text-muted);font-size:0.8rem;margin-top:0.5rem;">When enabled, the server will periodically check for modpack updates. Current installed version is shown above.</p>
+                </div>
+            </div>
+
+        </main>
+
+    <script>__COMMON_JS__</script>
+
+    <script>
+        const serverId = window.location.pathname.split('/')[2];
+        const token = localStorage.getItem('token');
+        if (!token) { window.location.href = '/'; }
+
+                function switchTab(event, section) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            event.currentTarget.classList.add('active');
+            document.querySelectorAll('.tab-section').forEach(s => s.classList.remove('active'));
+            document.getElementById('section-' + section).classList.add('active');
+            if (section === 'metrics') { loadMetrics(); }
+            if (section === 'settings') { loadApiKey(); }
+            if (section === 'players') { loadPlayers(); }
+            if (section === 'update') { checkAllUpdates(); }
+        }
+
+                function openCreateModal() { window.location.href = '/'; }
+
+        async function loadServers() {
+            try {
+                const res = await apiFetch('/servers');
+                if (!res.ok) return;
+                const servers = await res.json();
+                window._serversList = servers;
+                renderMobileServers();
+                const sidebarServers = document.getElementById('sidebarServers');
+                if (sidebarServers) {
+                    sidebarServers.innerHTML = '';
+                    servers.forEach(s => {
+                        const div = document.createElement('div');
+                        div.className = 'server-item';
+                        div.onclick = () => window.location.href = '/server/' + s.id;
+                        const statusLower = s.status.toLowerCase();
+                        div.innerHTML = '<div class="server-dot ' + statusLower + '"></div><div class="server-info"><div class="server-name">' + escapeHtml(s.name) + '</div><div class="server-status ' + statusLower + '">' + escapeHtml(s.status) + '</div></div>';
+                        sidebarServers.appendChild(div);
+                    });
+                }
+            } catch (e) { console.error('Failed to load servers:', e); }
+        }
+
+        let currentPlayerTab = 'known_players';
+        async function loadPlayers() {
+            const inputRow = document.querySelector('#section-players > div:nth-child(2)');
+            if (inputRow) {
+                inputRow.style.display = (currentPlayerTab === 'known_players') ? 'none' : 'flex';
+            }
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/players');
+                if (!res.ok) return;
+                const data = await res.json();
+                const list = data[currentPlayerTab] || [];
+                const el = document.getElementById('playerList');
+                if (list.length === 0) { el.innerHTML = '<p style="color:var(--text-muted);">No entries.</p>'; return; }
+                if (currentPlayerTab === 'known_players') {
+                    el.innerHTML = list.map(p => {
+                        const name = p.name || '?';
+                        const uuid = p.uuid || '';
+                        return '<div style="display:flex;justify-content:space-between;align-items:center;padding:0.5rem;border-bottom:1px solid var(--border);">' +
+                            '<span>' + escapeHtml(name) + ' <span style="color:var(--text-muted);font-size:0.75rem;">' + escapeHtml(uuid) + '</span></span>' +
+                            '<div style="display:flex;gap:0.25rem;">' +
+                            '<button class="btn btn-secondary btn-sm" onclick="whitelistPlayer(\'' + escapeJsAttr(name) + '\')">Whitelist</button>' +
+                            '<button class="btn btn-secondary btn-sm" onclick="opPlayer(\'' + escapeJsAttr(name) + '\')">Op</button>' +
+                            '<button class="btn btn-danger btn-sm" onclick="banPlayer(\'' + escapeJsAttr(name) + '\')">Ban</button>' +
+                            '</div></div>';
+                    }).join('');
+                    return;
+                }
+                el.innerHTML = list.map(p => {
+                    const name = p.name || p.ip || '?';
+                    return '<div style="display:flex;justify-content:space-between;align-items:center;padding:0.5rem;border-bottom:1px solid var(--border);">' +
+                        '<span>' + escapeHtml(name) + (p.level ? ' (level ' + escapeHtml(p.level) + ')' : '') + '</span>' +
+                        '<button class="btn btn-danger btn-sm" onclick="removePlayer(\'' + escapeJsAttr(name) + '\')">Remove</button></div>';
+                }).join('');
+            } catch (e) { console.error('Failed to load players:', e); }
+        }
+        function switchPlayerTab(tab) {
+            currentPlayerTab = tab;
+            loadPlayers();
+            loadMetrics();
+            const inputRow = document.getElementById('playerInputRow');
+            if (inputRow) {
+                inputRow.style.display = (tab === 'known_players') ? 'none' : 'flex';
+            }
+        }
+        async function addPlayer() {
+            const input = document.getElementById('playerInput');
+            const name = input.value.trim();
+            if (!name) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/players', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'add', list: currentPlayerTab, name: name})
+                });
+                if (res.ok) { input.value = ''; loadPlayers(); }
+                else { alert('Failed to add player'); }
+            } catch (e) { console.error('Add player error:', e); }
+        }
+
+        async function whitelistPlayer(name) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/players', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'add', list: 'whitelist', name: name})
+                });
+                if (res.ok) { alert(name + ' whitelisted'); }
+            } catch (e) { console.error(e); }
+        }
+        async function opPlayer(name) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/players', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'add', list: 'ops', name: name})
+                });
+                if (res.ok) { alert(name + ' opped'); }
+            } catch (e) { console.error(e); }
+        }
+        async function banPlayer(name) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/players', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'add', list: 'banned_players', name: name, reason: 'Banned by admin'})
+                });
+                if (res.ok) { alert(name + ' banned'); loadPlayers(); }
+            } catch (e) { console.error(e); }
+        }
+
+        async function removePlayer(name) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/players', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'remove', list: currentPlayerTab, name: name})
+                });
+                if (res.ok) { loadPlayers(); }
+                else { alert('Failed to remove player'); }
+            } catch (e) { console.error('Remove player error:', e); }
+        }
+
+        let metricsHistory = {cpu: [], ram: [], timestamps: []};
+        try {
+            const saved = localStorage.getItem('mc_metrics_history');
+            if (saved) {
+                const parsed = JSON.parse(saved);
+                if (parsed.cpu && parsed.ram && parsed.timestamps) {
+                    metricsHistory.cpu = parsed.cpu;
+                    metricsHistory.ram = parsed.ram;
+                    metricsHistory.timestamps = parsed.timestamps;
+                    // Remove data older than 1 hour
+                    const cutoff = Date.now() - 3600000;
+                    while (metricsHistory.timestamps.length > 0 && metricsHistory.timestamps[0] < cutoff) {
+                        metricsHistory.cpu.shift();
+                        metricsHistory.ram.shift();
+                        metricsHistory.timestamps.shift();
+                    }
+                }
+            }
+        } catch (e) {}
+        const MAX_POINTS = 720;
+        let hoveredIndex = -1;
+        function drawMetricsChart() {
+            const canvas = document.getElementById('metricsChart');
+            if (!canvas) return;
+            const dpr = window.devicePixelRatio || 1;
+            const rect = canvas.getBoundingClientRect();
+            canvas.width = rect.width * dpr;
+            canvas.height = rect.height * dpr;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            ctx.scale(dpr, dpr);
+            const w = rect.width;
+            const h = rect.height;
+            ctx.clearRect(0, 0, w, h);
+
+            // Background gradient
+            const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+            bgGrad.addColorStop(0, '#1e293b');
+            bgGrad.addColorStop(1, '#0f172a');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, w, h);
+
+            const pad = {top: 20, right: 20, bottom: 40, left: 50};
+            const plotW = w - pad.left - pad.right;
+            const plotH = h - pad.top - pad.bottom;
+
+            // Grid
+            ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+            ctx.lineWidth = 1;
+            for (let i = 0; i <= 5; i++) {
+                const y = pad.top + (plotH / 5) * i;
+                ctx.beginPath();
+                ctx.moveTo(pad.left, y);
+                ctx.lineTo(w - pad.right, y);
+                ctx.stroke();
+                ctx.fillStyle = '#64748b';
+                ctx.font = '11px monospace';
+                ctx.textAlign = 'right';
+                ctx.fillText((100 - i * 20) + '%', pad.left - 6, y + 4);
+            }
+
+            const n = metricsHistory.cpu.length;
+            if (n === 0) {
+                ctx.fillStyle = '#64748b';
+                ctx.font = '14px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('Waiting for data...', w / 2, h / 2);
+                return;
+            }
+
+            // Time range
+            const now = Date.now();
+            const oneHour = 3600000;
+            const startTime = Math.max(metricsHistory.timestamps[0] || now, now - oneHour);
+            const endTime = Math.max(now, startTime + 60000);
+            const timeRange = endTime - startTime;
+
+            const xForTime = (t) => pad.left + ((t - startTime) / timeRange) * plotW;
+            const yForVal = (v) => pad.top + plotH - (v / 100) * plotH;
+
+            // Time axis labels
+            ctx.fillStyle = '#64748b';
+            ctx.font = '10px monospace';
+            ctx.textAlign = 'center';
+            const numLabels = 6;
+            for (let i = 0; i <= numLabels; i++) {
+                const t = startTime + (timeRange / numLabels) * i;
+                const x = xForTime(t);
+                const d = new Date(t);
+                const label = d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
+                ctx.fillText(label, x, h - pad.bottom + 16);
+                // Tick
+                ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+                ctx.beginPath();
+                ctx.moveTo(x, h - pad.bottom);
+                ctx.lineTo(x, h - pad.bottom + 4);
+                ctx.stroke();
+            }
+
+            // Draw CPU area + line
+            if (n >= 2) {
+                // CPU area
+                const cpuGrad = ctx.createLinearGradient(0, pad.top, 0, h - pad.bottom);
+                cpuGrad.addColorStop(0, 'rgba(74, 222, 128, 0.3)');
+                cpuGrad.addColorStop(1, 'rgba(74, 222, 128, 0.0)');
+                ctx.fillStyle = cpuGrad;
+                ctx.beginPath();
+                ctx.moveTo(xForTime(metricsHistory.timestamps[0]), h - pad.bottom);
+                for (let i = 0; i < n; i++) {
+                    ctx.lineTo(xForTime(metricsHistory.timestamps[i]), yForVal(metricsHistory.cpu[i]));
+                }
+                ctx.lineTo(xForTime(metricsHistory.timestamps[n-1]), h - pad.bottom);
+                ctx.closePath();
+                ctx.fill();
+
+                // CPU line
+                ctx.strokeStyle = '#4ade80';
+                ctx.lineWidth = 2.5;
+                ctx.lineJoin = 'round';
+                ctx.beginPath();
+                for (let i = 0; i < n; i++) {
+                    const x = xForTime(metricsHistory.timestamps[i]);
+                    const y = yForVal(metricsHistory.cpu[i]);
+                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                }
+                ctx.stroke();
+
+                // RAM area
+                const ramGrad = ctx.createLinearGradient(0, pad.top, 0, h - pad.bottom);
+                ramGrad.addColorStop(0, 'rgba(96, 165, 250, 0.3)');
+                ramGrad.addColorStop(1, 'rgba(96, 165, 250, 0.0)');
+                ctx.fillStyle = ramGrad;
+                ctx.beginPath();
+                ctx.moveTo(xForTime(metricsHistory.timestamps[0]), h - pad.bottom);
+                for (let i = 0; i < n; i++) {
+                    ctx.lineTo(xForTime(metricsHistory.timestamps[i]), yForVal(metricsHistory.ram[i]));
+                }
+                ctx.lineTo(xForTime(metricsHistory.timestamps[n-1]), h - pad.bottom);
+                ctx.closePath();
+                ctx.fill();
+
+                // RAM line
+                ctx.strokeStyle = '#60a5fa';
+                ctx.lineWidth = 2.5;
+                ctx.lineJoin = 'round';
+                ctx.beginPath();
+                for (let i = 0; i < n; i++) {
+                    const x = xForTime(metricsHistory.timestamps[i]);
+                    const y = yForVal(metricsHistory.ram[i]);
+                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                }
+                ctx.stroke();
+            } else if (n === 1) {
+                const x = xForTime(metricsHistory.timestamps[0]);
+                ctx.fillStyle = '#4ade80';
+                ctx.beginPath();
+                ctx.arc(x, yForVal(metricsHistory.cpu[0]), 5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#60a5fa';
+                ctx.beginPath();
+                ctx.arc(x, yForVal(metricsHistory.ram[0]), 5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Hover tooltip
+            if (hoveredIndex >= 0 && hoveredIndex < n) {
+                const i = hoveredIndex;
+                const x = xForTime(metricsHistory.timestamps[i]);
+                const yCpu = yForVal(metricsHistory.cpu[i]);
+                const yRam = yForVal(metricsHistory.ram[i]);
+
+                // Vertical line
+                ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.moveTo(x, pad.top);
+                ctx.lineTo(x, h - pad.bottom);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Dots
+                ctx.fillStyle = '#4ade80';
+                ctx.beginPath();
+                ctx.arc(x, yCpu, 6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#60a5fa';
+                ctx.beginPath();
+                ctx.arc(x, yRam, 6, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Tooltip box
+                const d = new Date(metricsHistory.timestamps[i]);
+                const timeStr = d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0') + ':' + d.getSeconds().toString().padStart(2, '0');
+                const lines = [timeStr, 'CPU: ' + metricsHistory.cpu[i].toFixed(1) + '%', 'RAM: ' + metricsHistory.ram[i].toFixed(1) + '%'];
+                const tooltipW = 120;
+                const tooltipH = 58;
+                let tx = x + 12;
+                if (tx + tooltipW > w - pad.right) tx = x - tooltipW - 12;
+                const ty = Math.max(pad.top, Math.min(yCpu, h - pad.bottom - tooltipH));
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+                ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(tx, ty, tooltipW, tooltipH, 6);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = '#e2e8f0';
+                ctx.font = '11px monospace';
+                ctx.textAlign = 'left';
+                lines.forEach((line, idx) => {
+                    if (idx === 1) ctx.fillStyle = '#4ade80';
+                    else if (idx === 2) ctx.fillStyle = '#60a5fa';
+                    else ctx.fillStyle = '#e2e8f0';
+                    ctx.fillText(line, tx + 8, ty + 16 + idx * 16);
+                });
+            }
+        }
+
+        // Mouse hover handler
+        (function() {
+            const canvas = document.getElementById('metricsChart');
+            if (!canvas) return;
+            canvas.addEventListener('mousemove', function(e) {
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const n = metricsHistory.cpu.length;
+                if (n === 0) return;
+                const pad = {left: 50, right: 20};
+                const plotW = rect.width - pad.left - pad.right;
+                const now = Date.now();
+                const oneHour = 3600000;
+                const startTime = Math.max(metricsHistory.timestamps[0] || now, now - oneHour);
+                const endTime = Math.max(now, startTime + 60000);
+                const timeRange = endTime - startTime;
+                const hoverTime = startTime + ((mx - pad.left) / plotW) * timeRange;
+                // Find closest point
+                let closest = -1;
+                let minDist = Infinity;
+                for (let i = 0; i < n; i++) {
+                    const dist = Math.abs(metricsHistory.timestamps[i] - hoverTime);
+                    if (dist < minDist) { minDist = dist; closest = i; }
+                }
+                if (closest !== hoveredIndex) {
+                    hoveredIndex = closest;
+                    drawMetricsChart();
+                }
+            });
+            canvas.addEventListener('mouseleave', function() {
+                hoveredIndex = -1;
+                drawMetricsChart();
+            });
+        })();
+
+        async function loadMetrics() {
+            try {
+                const statsRes = await apiFetch('/servers/' + serverId + '/stats');
+                if (statsRes.ok) {
+                    const stats = await statsRes.json();
+                    const cpu = stats.cpu_percent || 0;
+                    const ramUsed = stats.ram_used || 0;
+                    const ramTotal = stats.ram_total || 1;
+                    const ramPct = (ramUsed / ramTotal) * 100;
+                    document.getElementById('metricsCpu').textContent = cpu.toFixed(1) + '%';
+                    document.getElementById('metricsRam').textContent = (ramUsed / 1024).toFixed(2) + ' GB';
+                    document.getElementById('metricsRamPct').textContent = ramPct.toFixed(1) + '%';
+                    // metricsRamTotal removed
+                    metricsHistory.cpu.push(cpu);
+                    metricsHistory.ram.push(ramPct);
+                    metricsHistory.timestamps.push(Date.now());
+                    // Remove data older than 1 hour
+                    const cutoff = Date.now() - 3600000;
+                    while (metricsHistory.timestamps.length > 0 && metricsHistory.timestamps[0] < cutoff) {
+                        metricsHistory.cpu.shift();
+                        metricsHistory.ram.shift();
+                        metricsHistory.timestamps.shift();
+                    }
+                    // Also cap at MAX_POINTS
+                    while (metricsHistory.cpu.length > MAX_POINTS) {
+                        metricsHistory.cpu.shift();
+                        metricsHistory.ram.shift();
+                        metricsHistory.timestamps.shift();
+                    }
+                    // Persist to localStorage
+                    try {
+                        localStorage.setItem('mc_metrics_history', JSON.stringify(metricsHistory));
+                    } catch (e) {}
+                    drawMetricsChart();
+                }
+                const infoRes = await apiFetch('/servers/' + serverId);
+                if (infoRes.ok) {
+                    const info = await infoRes.json();
+                    document.getElementById('metricsPlayers').textContent = (info.players || 0) + ' / 20';
+                    document.getElementById('metricsStatus').textContent = info.status || 'Unknown';
+                }
+            } catch (e) { console.error('Failed to load metrics:', e); }
+        }
+
+        async function loadApiKey() {
+            try {
+                const res = await apiFetch('/settings');
+                if (res.ok) {
+                    const data = await res.json();
+                    const status = document.getElementById('apiKeyStatus');
+                    if (data.api_key_set) {
+                        status.textContent = 'API key set: ' + data.api_key_masked;
+                        status.style.color = 'var(--accent-green)';
+                    } else {
+                        status.textContent = 'No API key set';
+                        status.style.color = 'var(--accent-red)';
+                    }
+                }
+            } catch (e) { console.error('Failed to load settings:', e); }
+        }
+        function fmtStarted(ts) {
+            if (!ts) return '\u2014';
+            const d = new Date(ts);
+            if (isNaN(d.getTime())) return ts;
+            const pad = n => String(n).padStart(2, '0');
+            return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' ' + pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear();
+        }
+
+        async function loadServerInfo() {
+            try {
+                const res = await apiFetch('/servers/' + serverId);
+                if (!res.ok) return;
+                const data = await res.json();
+                const isRunning = data.status === 'Running';
+                const statusEl = document.getElementById('statusDisplay');
+                if (statusEl) {
+                    statusEl.textContent = isRunning ? '\u25cf Online' : '\u25cf ' + (data.status || 'Stopped');
+                    statusEl.className = 'server-status ' + (isRunning ? 'running' : String(data.status || 'stopped').toLowerCase());
+                }
+                const nameEl = document.getElementById('serverNameDisplay');
+                if (nameEl) nameEl.textContent = data.name || 'Server';
+                const startBtn = document.querySelector('.hero-start');
+                const stopBtn = document.querySelector('.hero-stop');
+                const restartBtn = document.querySelector('.hero-restart');
+                if (startBtn) startBtn.style.display = isRunning ? 'none' : 'inline-block';
+                if (stopBtn) stopBtn.style.display = isRunning ? 'inline-block' : 'none';
+                if (restartBtn) restartBtn.style.display = isRunning ? 'inline-block' : 'none';
+                const subEl = document.getElementById('serverSubtitle');
+                if (subEl) {
+                    let ver = data.version || '';
+                    if (ver.startsWith('curseforge-')) ver = ver.replace(/^curseforge-/, '').replace(/\.zip$/i, '');
+                    subEl.textContent = (data.description || (data.name + ' Minecraft Server')) + ' \u00b7 minecraft-java \u00b7 v' + ver + ' \u00b7 UUID ' + serverId;
+                }
+                document.getElementById('startedDisplay').textContent = fmtStarted(data.started_at);
+                document.getElementById('uptimeDisplay').textContent = isRunning ? '0d 0h 0m 0s' : '\u2014';
+                window._serverStartedTs = data.started_timestamp || null;
+                try {
+                    const statsRes = await apiFetch('/servers/' + serverId + '/stats');
+                    if (statsRes.ok) {
+                        const stats = await statsRes.json();
+                        const cpu = stats.cpu_percent || 0;
+                        const ramUsed = stats.ram_used || 0;
+                        document.getElementById('cpuDisplay').textContent = cpu.toFixed(1) + '%';
+                        document.getElementById('memoryDisplay').textContent = ramUsed >= 1024 ? (ramUsed / 1024).toFixed(1) + ' GB' : ramUsed.toFixed(0) + ' MB';
+                        const cpuBar = document.getElementById('cpuBar');
+                        const memBar = document.getElementById('memoryBar');
+                        if (cpuBar) cpuBar.style.width = Math.min(100, cpu) + '%';
+                        if (memBar) memBar.style.width = Math.min(100, stats.ram_percent || 0) + '%';
+                    }
+                } catch (e) {}
+                document.getElementById('playersDisplay').textContent = (data.players || 0) + ' / 20';
+                document.title = data.name + ' - Server Details';
+                // Keep sidebar in sync
+                loadServers();
+            } catch (e) { console.error('Failed to load server info:', e); }
+        }
+
+        const controlMessages = [];
+        let lastConsoleOutput = '';
+        async function pollConsole() {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/console');
+                if (res.ok) {
+                    const data = await res.json();
+                    const body = document.getElementById('terminalBody');
+                    if (data.output && data.output !== lastConsoleOutput) {
+                        body.textContent = data.output;
+                        lastConsoleOutput = data.output;
+                        body.scrollTop = body.scrollHeight;
+                    }
+                }
+            } catch (e) {}
+        }
+
+        async function loadTerminalLogs() {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/logs?file=server.log');
+                if (!res.ok) return;
+                const data = await res.json();
+                const body = document.getElementById('terminalBody');
+                if (data.logs && data.logs.length > 0) {
+                    body.textContent = data.logs.join('\n');
+                } else {
+                    body.textContent = 'No logs available.';
+                }
+                // No control messages - show actual terminal only
+                body.scrollTop = body.scrollHeight;
+            } catch (e) { console.error('Failed to load terminal logs:', e); }
+        }
+
+        async function startServer() {
+            try {
+                const btns = document.querySelectorAll('.control-btn.start');
+                const btn = btns.length ? btns[0] : null;
+                if (btn) { btn.disabled = true; btn.textContent = 'Starting...'; }
+                const res = await apiFetch('/servers/' + serverId + '/start', { method: 'POST' });
+                if (res.ok) { setTimeout(() => { loadServerInfo(); loadServers(); if (btn) { btn.disabled = false; btn.textContent = 'Start'; } }, 2000); }
+                else { alert('Failed to start server'); if (btn) { btn.disabled = false; btn.textContent = 'Start'; } }
+            } catch (e) {
+                console.error('Start error:', e); alert('Start failed');
+                const btns = document.querySelectorAll('.control-btn.start');
+                if (btns.length) { btns[0].disabled = false; btns[0].textContent = 'Start'; }
+            }
+        }
+
+        async function deleteServer() {
+            if (!confirm('Are you sure you want to delete this server? This cannot be undone.')) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId, { method: 'DELETE' });
+                if (res.ok) {
+                    alert('Server deleted');
+                    window.location.href = '/dashboard';
+                } else {
+                    const data = await res.json();
+                    alert('Failed: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { alert('Error: ' + e); }
+        }
+
+        async function restartServer() {
+            try {
+                const btns = document.querySelectorAll('.control-btn.restart');
+                const btn = btns.length ? btns[0] : null;
+                if (btn) { btn.disabled = true; btn.textContent = 'Restarting...'; }
+                const res = await apiFetch('/servers/' + serverId + '/restart', { method: 'POST' });
+                if (res.ok) { setTimeout(() => { loadServerInfo(); loadServers(); if (btn) { btn.disabled = false; btn.textContent = 'Restart'; } }, 2000); }
+                else { alert('Failed to restart server'); if (btn) { btn.disabled = false; btn.textContent = 'Restart'; } }
+            } catch (e) {
+                console.error('Restart error:', e); alert('Restart failed');
+                const btns = document.querySelectorAll('.control-btn.restart');
+                if (btns.length) { btns[0].disabled = false; btns[0].textContent = 'Restart'; }
+            }
+        }
+
+        async function stopServer() {
+            try {
+                const btns = document.querySelectorAll('.control-btn.stop');
+                const btn = btns.length ? btns[0] : null;
+                if (btn) { btn.disabled = true; btn.textContent = 'Stopping...'; }
+                const res = await apiFetch('/servers/' + serverId + '/stop', { method: 'POST' });
+                if (res.ok) { setTimeout(() => { loadServerInfo(); loadServers(); if (btn) { btn.disabled = false; btn.textContent = 'Stop'; } }, 2000); }
+                else { alert('Failed to stop server'); if (btn) { btn.disabled = false; btn.textContent = 'Stop'; } }
+            } catch (e) {
+                console.error('Stop error:', e); alert('Stop failed');
+                const btns = document.querySelectorAll('.control-btn.stop');
+                if (btns.length) { btns[0].disabled = false; btns[0].textContent = 'Stop'; }
+            }
+        }
+
+        async function loadLogs() {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/logs/list');
+                if (!res.ok) return;
+                const data = await res.json();
+                const selector = document.getElementById('logFileSelector');
+                const currentVal = selector.value;
+                selector.innerHTML = (data.logs || []).map(l =>
+                    '<option value="' + escapeHtml(l.name) + '">' + escapeHtml(l.name) + ' (' + formatSize(l.size) + ')</option>'
+                ).join('');
+                if (currentVal && (data.logs || []).some(l => l.name === currentVal)) {
+                    selector.value = currentVal;
+                }
+                await loadSelectedLog();
+            } catch (e) { console.error('Failed to load logs:', e); }
+        }
+
+        async function loadSelectedLog() {
+            const selector = document.getElementById('logFileSelector');
+            const fileName = selector.value;
+            if (!fileName) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/logs?file=' + encodeURIComponent(fileName));
+                if (!res.ok) return;
+                const data = await res.json();
+                const body = document.getElementById('logsBody');
+                document.getElementById('currentLogName').textContent = 'Log: ' + fileName;
+                if (data.logs && data.logs.length > 0) {
+                    body.textContent = data.logs.join('\n');
+                    document.getElementById('logLineCount').textContent = data.logs.length + ' lines';
+                } else {
+                    body.textContent = 'No logs available.';
+                    document.getElementById('logLineCount').textContent = '0 lines';
+                }
+                body.scrollTop = body.scrollHeight;
+            } catch (e) { console.error('Failed to load selected log:', e); }
+        }
+
+        async function loadLogsConfig() {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/logs/config');
+                if (!res.ok) return;
+                const data = await res.json();
+                document.getElementById('maxLogsInput').value = data.max_logs || 10;
+                const rol = document.getElementById('removeOldLogsInput');
+                if (rol) rol.value = data.remove_old_logs || 0;
+            } catch (e) { console.error('Failed to load logs config:', e); }
+        }
+
+        async function saveLogsConfig() {
+            const maxLogs = parseInt(document.getElementById('maxLogsInput').value) || 10;
+            const removeOld = (document.getElementById('removeOldLogsInput')
+                ? parseInt(document.getElementById('removeOldLogsInput').value) : 0) || 0;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/logs/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({max_logs: maxLogs, remove_old_logs: removeOld})
+                });
+                if (res.ok) {
+                    alert('Logs config saved! Old logs beyond limit will be removed.');
+                    loadLogs();
+                } else {
+                    const data = await res.json();
+                    alert('Failed to save: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to save logs config:', e); }
+        }
+
+        let currentEditingFile = null;
+        let currentPath = '';
+
+        async function loadFiles(path) {
+            if (path === undefined) path = currentPath;
+            currentPath = path;
+            try {
+                const url = '/servers/' + serverId + '/files' + (path ? '?path=' + encodeURIComponent(path) : '');
+                const res = await apiFetch(url);
+                if (!res.ok) return;
+                const data = await res.json();
+                const list = document.getElementById('filesList');
+                const breadcrumb = document.getElementById('fileBreadcrumb');
+
+                // Update breadcrumb
+                if (path) {
+                    const parts = path.split('/').filter(Boolean);
+                    let html = '<span onclick="loadFiles(\'\')">🏠 root</span>';
+                    let accumulated = '';
+                    parts.forEach((part, i) => {
+                        accumulated += (accumulated ? '/' : '') + part;
+                        const p = accumulated;
+                        html += ' <span class="sep">/</span> <span onclick="loadFiles(\'' + escapeJsAttr(p) + '\')">' + escapeHtml(part) + '</span>';
+                    });
+                    breadcrumb.innerHTML = html;
+                } else {
+                    breadcrumb.innerHTML = '<span>🏠 root</span>';
+                }
+
+                if (data.files && data.files.length > 0) {
+                    list.innerHTML = data.files.map(f => {
+                        const icon = f.is_dir ? '📁' : '📄';
+                        const name = f.name;
+                        const fullPath = path ? path + '/' + name : name;
+                        if (f.is_dir) {
+                            return '<div class="file-item">' +
+                                '<div class="file-item-info" style="cursor:pointer;" onclick="loadFiles(\'' + escapeJsAttr(fullPath) + '\')">' +
+                                '<span>' + icon + '</span><span class="file-item-name">' + escapeHtml(name) + '</span></div>' +
+                                '<div class="file-item-actions">' +
+                                '<button class="btn btn-danger" onclick="deleteFile(\'' + fullPath + '\')">Delete</button>' +
+                                '</div></div>';
+                        } else {
+                            return '<div class="file-item">' +
+                                '<div class="file-item-info">' +
+                                '<span>' + icon + '</span><span class="file-item-name">' + escapeHtml(name) + '</span></div>' +
+                                '<div class="file-item-actions">' +
+                                '<button class="btn btn-secondary" onclick="openFileModal(\'' + fullPath + '\')">Edit</button>' +
+                                '<button class="btn btn-secondary" onclick="downloadFile(\'' + fullPath + '\')">Download</button>' +
+                                '<button class="btn btn-danger" onclick="deleteFile(\'' + fullPath + '\')">Delete</button>' +
+                                '</div></div>';
+                        }
+                    }).join('');
+                } else {
+                    list.innerHTML = '<div style="padding:1rem;color:var(--text-muted);">Empty directory</div>';
+                }
+            } catch (e) { console.error('Failed to load files:', e); }
+        }
+
+        async function openFileModal(filename) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/file/' + encodeURIComponent(filename));
+                if (!res.ok) {
+                    alert('Cannot open file: ' + filename);
+                    return;
+                }
+                const data = await res.json();
+                currentEditingFile = filename;
+                document.getElementById('modalFileName').textContent = 'Edit: ' + filename;
+                document.getElementById('modalFileEditor').value = data.content || '';
+                document.getElementById('fileEditModal').classList.add('active');
+            } catch (e) { console.error('Failed to open file:', e); }
+        }
+
+        function closeFileModal() {
+            document.getElementById('fileEditModal').classList.remove('active');
+            currentEditingFile = null;
+        }
+
+        async function saveFile() {
+            if (!currentEditingFile) return;
+            const content = document.getElementById('modalFileEditor').value;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/file/' + encodeURIComponent(currentEditingFile), {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({content: content})
+                });
+                if (res.ok) {
+                    closeFileModal();
+                } else {
+                    const data = await res.json();
+                    alert('Failed to save: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to save file:', e); }
+        }
+
+        function downloadFile(filename) {
+            window.open('/servers/' + serverId + '/download/' + encodeURIComponent(filename), '_blank');
+        }
+
+        async function deleteFile(filename) {
+            if (!confirm('Delete ' + filename + '?')) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/file/' + encodeURIComponent(filename), {method: 'DELETE'});
+                if (res.ok) {
+                    loadFiles(currentPath);
+                } else {
+                    const data = await res.json();
+                    alert('Failed to delete: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to delete file:', e); }
+        }
+
+        async function extractZip() {
+            const filename = prompt('Enter zip filename to extract (e.g. modpack.zip):');
+            if (!filename) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/extract-zip', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({filename: filename})
+                });
+                const data = await res.json();
+                if (res.ok) { alert('Extracted: ' + data.message); loadFiles(); }
+                else { alert('Failed: ' + (data.error || 'Unknown')); }
+            } catch (e) { alert('Error: ' + e); }
+        }
+
+        async function uploadFile() {
+            const input = document.getElementById('fileUploadInput');
+            if (!input.files || input.files.length === 0) return;
+            const file = input.files[0];
+            const reader = new FileReader();
+            reader.onload = async function(e) {
+                const base64 = e.target.result.split(',')[1];
+                const targetPath = currentPath ? currentPath + '/' + file.name : file.name;
+                try {
+                    const res = await apiFetch('/servers/' + serverId + '/upload', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({filename: targetPath, content: base64})
+                    });
+                    if (res.ok) {
+                        loadFiles(currentPath);
+                    } else {
+                        const data = await res.json();
+                        alert('Failed to upload: ' + (data.error || 'Unknown error'));
+                    }
+                } catch (err) { console.error('Failed to upload file:', err); }
+            };
+            reader.readAsDataURL(file);
+            input.value = '';
+        }
+
+        function handleDragOver(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const dz = document.getElementById('dropZone');
+            dz.style.borderColor = 'var(--accent, #4CAF50)';
+            dz.style.background = 'rgba(76,175,80,0.1)';
+        }
+
+        function handleDragLeave(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const dz = document.getElementById('dropZone');
+            dz.style.borderColor = 'var(--border)';
+            dz.style.background = 'transparent';
+        }
+
+        async function handleDrop(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            const dz = document.getElementById('dropZone');
+            dz.style.borderColor = 'var(--border)';
+            dz.style.background = 'transparent';
+            const items = e.dataTransfer.items;
+            if (!items) return;
+            const files = [];
+            async function collectFiles(entry, path) {
+                if (entry.isFile) {
+                    return new Promise((resolve) => {
+                        entry.file((file) => {
+                            files.push({ file, path: path + file.name });
+                            resolve();
+                        });
+                    });
+                } else if (entry.isDirectory) {
+                    const reader = entry.createReader();
+                    return new Promise((resolve) => {
+                        reader.readEntries(async (entries) => {
+                            for (const e of entries) {
+                                await collectFiles(e, path + entry.name + '/');
+                            }
+                            resolve();
+                        });
+                    });
+                }
+            }
+            const promises = [];
+            for (let i = 0; i < items.length; i++) {
+                const entry = items[i].webkitGetAsEntry();
+                if (entry) {
+                    promises.push(collectFiles(entry, ''));
+                }
+            }
+            await Promise.all(promises);
+            let uploaded = 0;
+            for (const f of files) {
+                const reader = new FileReader();
+                await new Promise((resolve) => {
+                    reader.onload = async function(ev) {
+                        const base64 = ev.target.result.split(',')[1];
+                        const targetPath = currentPath ? currentPath + '/' + f.path : f.path;
+                        try {
+                            const res = await apiFetch('/servers/' + serverId + '/upload', {
+                                method: 'POST',
+                                headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify({filename: targetPath, content: base64})
+                            });
+                            if (res.ok) uploaded++;
+                        } catch (err) { console.error('Upload error:', err); }
+                        resolve();
+                    };
+                    reader.readAsDataURL(f.file);
+                });
+            }
+            dz.textContent = 'Uploaded ' + uploaded + ' of ' + files.length + ' files';
+            setTimeout(() => { dz.textContent = 'Drag & drop files or folders here to upload'; }, 3000);
+            loadFiles(currentPath);
+        }
+
+        async function createFolder() {
+            const name = prompt('Folder name:');
+            if (!name) return;
+            const targetPath = currentPath ? currentPath + '/' + name : name;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/mkdir', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({path: targetPath})
+                });
+                if (res.ok) {
+                    loadFiles(currentPath);
+                } else {
+                    const data = await res.json();
+                    alert('Failed to create folder: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to create folder:', e); }
+        }
+
+        function formatSize(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+            return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+        }
+
+        function formatBackupDate(isoStr) {
+            try {
+                const d = new Date(isoStr);
+                const date = d.toLocaleDateString('en-GB', {day:'2-digit', month:'short', year:'numeric'});
+                const time = d.toLocaleTimeString('en-GB', {hour:'2-digit', minute:'2-digit', hour12:false});
+                return date + ' ' + time;
+            } catch (e) {
+                return isoStr;
+            }
+        }
+
+        async function loadBackups() {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/backups');
+                if (!res.ok) return;
+                const data = await res.json();
+                const list = document.getElementById('backupList');
+                if (data.backups && data.backups.length > 0) {
+                    list.innerHTML = data.backups.map(b =>
+                        '<div class="file-item">' +
+                        '<div class="file-item-info">' +
+                        '<span>📦</span>' +
+                        '<div><div class="file-item-name">' + escapeHtml(b.name) + '</div>' +
+                        '<div style="font-size:0.75rem;color:var(--text-muted);">' + formatSize(b.size) + ' — ' + formatBackupDate(b.modified_at || b.created_at) + '</div></div>' +
+                        '</div>' +
+                        '<div class="file-item-actions">' +
+                        '<button class="btn btn-secondary" onclick="restoreBackup(\'' + escapeJsAttr(b.name) + '\')">Restore</button>' +
+                        '<button class="btn btn-danger" onclick="deleteBackup(\'' + escapeJsAttr(b.name) + '\')">Delete</button>' +
+                        '</div></div>'
+                    ).join('');
+                } else {
+                    list.textContent = 'No backups found. Click "Create Backup" to create one.';
+                }
+            } catch (e) { console.error('Failed to load backups:', e); }
+        }
+        async function loadServerConfig() {
+            try {
+                const res = await apiFetch('/servers/' + serverId);
+                if (!res.ok) return;
+                const s = await res.json();
+                const container = document.getElementById('configProps');
+                container.innerHTML = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;">' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Name</label>' +
+                    '<input type="text" id="cfg_name" value="' + escapeHtml(s.name||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">What you wish to call this server</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Working Directory</label>' +
+                    '<input type="text" id="cfg_directory" value="' + escapeHtml(s.directory||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Absolute full path (not including executable)</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Log Location</label>' +
+                    '<input type="text" id="cfg_log_location" value="' + escapeHtml(s.log_location||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Path to the log file</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Override Java Version</label>' +
+                    '<select id="cfg_java_override" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<option value=""' + (s.java_override===''?' selected':'') + '>Do Not Override</option>' +
+                    '<option value="8"' + (s.java_override==='8'?' selected':'') + '>Java 8</option>' +
+                    '<option value="11"' + (s.java_override==='11'?' selected':'') + '>Java 11</option>' +
+
+                    '<option value="17"' + (s.java_override==='17'?' selected':'') + '>Java 17</option>' +
+                    '<option value="21"' + (s.java_override==='21'?' selected':'') + '>Java 21</option>' +
+                    '<option value="25"' + (s.java_override==='25'?' selected':'') + '>Java 25</option>' +
+                    '</select>' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Override current Java version</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Execution Command</label>' +
+                    '<input type="text" id="cfg_execution_command" value="' + (s.execution_command||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">What will be launched in a hidden terminal</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Stop Command</label>' +
+                    '<input type="text" id="cfg_stop_command" value="' + (s.stop_command||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Command to send the program to stop it</div></div>' +
+
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">GB Reserved for Server</label>' +
+                    '<input type="number" id="cfg_memory" value="' + (parseInt((s.memory||'2G').replace('G',''))||2) + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Memory allocated to the Minecraft server (GB)</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server IP</label>' +
+                    '<input type="text" id="cfg_server_ip" value="' + (s.server_ip||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Minecraft Server IP</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Port</label>' +
+                    '<input type="text" id="cfg_server_port" value="' + (s.server_port||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Minecraft Server Port</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Shutdown Timeout</label>' +
+                    '<input type="number" id="cfg_shutdown_timeout" value="' + (s.shutdown_timeout||60) + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">How long to wait before forcing shutdown</div></div>' +
+                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Auto Start Delay (s)</label>' +
+                    '<input type="number" id="cfg_autostart_delay" value="' + (s.autostart_delay||0) + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Pause between servers when auto-starting on boot</div></div>' +
+
+
+                    '</div>' +
+                    '<div style="margin-top:1rem;padding:1rem;background:var(--bg-card);border-radius:8px;">' +
+                    '<h4 style="margin-bottom:0.75rem;">Toggles</h4>' +
+                    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;">' +
+                    '<label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="cfg_auto_start" ' + (s.auto_start ? 'checked' : '') + '> <span>Server Auto Start</span></label>' +
+                    '<label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="cfg_crash_detection" ' + (s.crash_detection ? 'checked' : '') + '> <span>Server Crash Detection</span></label>' +
+                    '<label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="cfg_auto_update" ' + (s.auto_update ? 'checked' : '') + '> <span>Auto Update (CurseForge)</span></label>' +
+                    '</div></div>';
+            } catch (e) { console.error('Failed to load config:', e); }
+        }
+
+        async function saveServerConfig() {
+            const body = {
+                name: document.getElementById('cfg_name').value,
+                directory: document.getElementById('cfg_directory').value,
+                log_location: document.getElementById('cfg_log_location').value,
+                java_override: document.getElementById('cfg_java_override').value,
+                execution_command: document.getElementById('cfg_execution_command').value,
+                stop_command: document.getElementById('cfg_stop_command').value,
+                autostart_delay: (document.getElementById('cfg_autostart_delay') ? parseInt(document.getElementById('cfg_autostart_delay').value) : 0) || 0,
+                server_ip: document.getElementById('cfg_server_ip').value,
+                server_port: document.getElementById('cfg_server_port').value,
+                memory: document.getElementById('cfg_memory').value + 'G',
+                shutdown_timeout: parseInt(document.getElementById('cfg_shutdown_timeout').value) || 60,
+                remove_old_logs: (document.getElementById('cfg_remove_old_logs') ? parseInt(document.getElementById('cfg_remove_old_logs').value) : 0) || 0,
+                auto_start: document.getElementById('cfg_auto_start').checked,
+                crash_detection: document.getElementById('cfg_crash_detection').checked,
+                auto_update: document.getElementById('cfg_auto_update').checked,
+            };
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(body)
+                });
+                if (res.ok) {
+                    alert('Config saved!');
+                } else {
+                    const data = await res.json();
+                    alert('Failed to save: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to save config:', e); }
+        }
+
+
+
+
+        function minutesToInterval(mins) {
+            if (!mins || mins <= 0) return '0d:00h:00m:00s';
+            const d = Math.floor(mins / 1440);
+            const h = Math.floor((mins % 1440) / 60);
+            const m = mins % 60;
+            return d + 'd:' + String(h).padStart(2,'0') + 'h:' + String(m).padStart(2,'0') + 'm:00s';
+        }
+
+        function intervalToMinutes(str) {
+            if (!str) return 0;
+            const match = str.match(/^(\d+)d:(\d{2})h:(\d{2})m:(\d{2})s$/);
+            if (!match) return 0;
+            const d = parseInt(match[1]) || 0;
+            const h = parseInt(match[2]) || 0;
+            const m = parseInt(match[3]) || 0;
+            const s = parseInt(match[4]) || 0;
+            return d * 1440 + h * 60 + m + Math.round(s / 60);
+        }
+
+        async function loadBackupConfig(event) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/backup/config');
+                if (!res.ok) return;
+                const data = await res.json();
+                document.getElementById('backupInterval').value = minutesToInterval(data.interval_minutes);
+                document.getElementById('backupRetention').value = data.retention_count || 5;
+            } catch (e) { console.error('Failed to load backup config:', e); }
+        }
+
+        async function saveBackupConfig(event) {
+            const intervalStr = document.getElementById('backupInterval').value;
+            const interval = intervalToMinutes(intervalStr);
+            const retention = parseInt(document.getElementById('backupRetention').value) || 5;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/backup/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({interval_minutes: interval > 0 ? interval : null, retention_count: retention})
+                });
+                if (res.ok) {
+                    alert('Backup config saved!');
+                } else {
+                    const data = await res.json();
+                    alert('Failed to save: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to save backup config:', e); }
+        }
+
+        async function createBackup(event) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/backup', {method: 'POST'});
+                if (res.ok) {
+                    const data = await res.json();
+                    alert('Backup created: ' + data.backup);
+                    loadBackups();
+                } else {
+                    const data = await res.json();
+                    alert('Failed to create backup: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to create backup:', e); }
+        }
+
+        async function restoreBackup(event, name) {
+            if (!confirm('Restore backup ' + name + '? This will overwrite current server files.')) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/restore/' + encodeURIComponent(name), {method: 'POST'});
+                if (res.ok) {
+                    alert('Backup restored successfully!');
+                } else {
+                    const data = await res.json();
+                    alert('Failed to restore: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to restore backup:', e); }
+        }
+
+        async function deleteBackup(event, name) {
+            if (!confirm('Delete backup ' + name + '?')) return;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/backup/' + encodeURIComponent(name), {method: 'DELETE'});
+                if (res.ok) {
+                    loadBackups();
+                } else {
+                    const data = await res.json();
+                    alert('Failed to delete: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to delete backup:', e); }
+        }
+
+        async function loadDiscordConfig(event) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/discord');
+                if (!res.ok) return;
+                const data = await res.json();
+                document.getElementById('discordWebhookUrl').value = data.webhook_url || '';
+                document.getElementById('discordStatus').textContent = data.configured ? 'Webhook configured ✓' : 'No webhook configured';
+            } catch (e) { console.error('Failed to load Discord config:', e); }
+        }
+
+        async function saveDiscordWebhook(event) {
+            const url = document.getElementById('discordWebhookUrl').value;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/discord', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({webhook_url: url})
+                });
+                if (res.ok) {
+                    alert('Discord webhook saved!');
+                    loadDiscordConfig();
+            loadApiKey();
+                } else {
+                    const data = await res.json();
+                    alert('Failed to save: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to save Discord webhook:', e); }
+        }
+
+        async function testDiscordWebhook(event) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/discord/test', {method: 'POST'});
+                if (res.ok) {
+                    alert('Test notification sent to Discord!');
+                } else {
+                    const data = await res.json();
+                    alert('Failed to send: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) { console.error('Failed to test Discord webhook:', e); }
+        }
+
+        async function loadSchedule(event) {
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/schedule');
+                if (!res.ok) return;
+                const data = await res.json();
+                const list = document.getElementById('scheduleList');
+                if (data.schedule && data.schedule.length > 0) {
+                    list.innerHTML = data.schedule.map(item =>
+                        '<div style="padding:0.5rem;border-bottom:1px solid rgba(255,255,255,0.03);">' + escapeHtml(item.name) + '</div>'
+                    ).join('');
+                } else {
+                    list.textContent = 'No scheduled tasks.';
+                }
+            } catch (e) { console.error('Failed to load schedule:', e); }
+        }
+
+        async function checkAllUpdates(event) {
+            const list = document.getElementById('updateList');
+            list.innerHTML = '<p style="color:var(--text-muted);">Checking...</p>';
+            const res = await apiFetch('/servers/' + serverId + '/update/check');
+            if (!res.ok) { list.innerHTML = '<p style="color:var(--accent-red);">Failed to check updates</p>'; return; }
+            const info = await res.json();
+            list.innerHTML = '';
+            const card = document.createElement('div');
+            card.style.cssText = 'background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;';
+            let html = '<h3 style="margin-bottom:0.5rem;">Current Version</h3>';
+            html += '<p style="color:var(--text);font-size:0.9rem;margin-bottom:0.25rem;"><strong>' + (info.current_version || 'Unknown') + '</strong></p>';
+            html += '<p style="color:var(--text-muted);font-size:0.85rem;">Installed file ID: ' + (info.installed_file_id || 'N/A') + '</p>';
+            if (info.has_update) {
+                html += '<p style="color:var(--accent-green);">Update available: ' + info.latest_file_name + '</p>';
+                html += '<button class="btn btn-primary" style="margin-top:0.5rem;" onclick="performUpdate(event)">Update Now</button>';
+            } else {
+                html += '<p style="color:var(--text-muted);">Up to date</p>';
+            }
+            html += '<button class="btn btn-secondary" style="margin-top:0.5rem;margin-left:0.5rem;" onclick="showVersions(event)">View All Versions (Downgrade/Upgrade)</button>';
+            card.innerHTML = html;
+            list.appendChild(card);
+
+            // Load update config
+            const cfgRes = await apiFetch('/servers/' + serverId + '/update/config');
+            if (cfgRes.ok) {
+                const cfg = await cfgRes.json();
+                document.getElementById('updateCheckInterval').value = cfg.update_check_interval_minutes || 0;
+            }
+        }
+
+        async function performUpdate(event) {
+            const btn = event.target;
+            const origText = btn ? btn.textContent : 'Update Now';
+            if (btn) { btn.disabled = true; btn.textContent = 'Updating... (downloading, may take 30s+)'; btn.style.opacity = '0.6'; }
+            const list = document.getElementById('updateList');
+            if (list) { list.style.opacity = '0.5'; }
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/update/perform', {method:'POST'});
+                const data = await res.json();
+                if (res.ok) {
+                    alert('Success: ' + (data.message || 'Updated'));
+                } else {
+                    alert('Failed: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+            if (btn) { btn.disabled = false; btn.textContent = origText; btn.style.opacity = '1'; }
+            if (list) { list.style.opacity = '1'; }
+            checkAllUpdates();
+        }
+
+        async function showVersions(event) {
+            const vs = document.getElementById('versionSelector');
+            if (vs.style.display === 'block') {
+                vs.style.display = 'none';
+                return;
+            }
+            vs.style.display = 'block';
+            const list = document.getElementById('versionList');
+            list.innerHTML = '<p style="color:var(--text-muted);">Loading versions...</p>';
+            const res = await apiFetch('/servers/' + serverId + '/update/versions');
+            if (!res.ok) { list.innerHTML = '<p style="color:var(--accent-red);">Failed to load versions</p>'; return; }
+            const data = await res.json();
+            list.innerHTML = '';
+            for (const v of data.versions) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:0.5rem;border:1px solid var(--border);border-radius:6px;';
+                let badge = v.is_installed ? '<span style="color:var(--accent-green);font-size:0.8rem;margin-left:0.5rem;">(installed)</span>' : '';
+                row.innerHTML = '<div><strong>' + escapeHtml(v.display_name) + '</strong>' + badge + '<br><span style="color:var(--text-muted);font-size:0.8rem;">' + escapeHtml(v.file_name) + '</span></div>';
+                if (!v.is_installed) {
+                    const btn = document.createElement('button');
+                    btn.className = 'btn btn-secondary';
+                    btn.textContent = 'Install' + (v.has_server_pack ? ' (Server)' : '');
+                    btn.onclick = function(e) { installVersion(e, v.install_id); };
+                    row.appendChild(btn);
+                }
+                list.appendChild(row);
+            }
+        }
+
+        async function installVersion(event, fileId) {
+            if (!confirm('Install this version? This will replace the current server files (world folder preserved).')) return;
+            const btn = event.target;
+            const origText = btn ? btn.textContent : '';
+            if (btn) { btn.disabled = true; btn.textContent = 'Installing... (downloading, may take 30s+)'; btn.style.opacity = '0.6'; }
+            const list = document.getElementById('versionList');
+            if (list) { list.style.opacity = '0.5'; list.style.pointerEvents = 'none'; }
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/update/install/' + fileId, {method:'POST'});
+                const data = await res.json();
+                if (res.ok) {
+                    alert('Success: ' + (data.message || 'Installed'));
+                } else {
+                    alert('Failed: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+            if (btn) { btn.disabled = false; btn.textContent = origText; btn.style.opacity = '1'; }
+            if (list) { list.style.opacity = '1'; list.style.pointerEvents = 'auto'; }
+            checkAllUpdates();
+            document.getElementById('versionSelector').style.display = 'none';
+        }
+
+        async function saveUpdateConfig() {
+            const interval = parseInt(document.getElementById('updateCheckInterval').value) || 0;
+            const res = await apiFetch('/servers/' + serverId + '/update/config', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({update_check_interval_minutes: interval})
+            });
+            const data = await res.json();
+            alert(data.success ? 'Saved!' : (data.error || 'Failed'));
+        }
+
+        async function sendCommand() {
+            const input = document.getElementById('terminalInput');
+            const body = document.getElementById('terminalBody');
+            if (!input.value.trim()) return;
+            const cmd = input.value.trim();
+            body.textContent += '> ' + cmd + '\n';
+            input.value = '';
+            body.scrollTop = body.scrollHeight;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/cmd', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({cmd: cmd})
+                });
+                const data = await res.json();
+                if (data.output) body.textContent += data.output + '\n';
+            } catch (e) { body.textContent += 'Error: ' + e + '\n'; }
+            body.scrollTop = body.scrollHeight;
+        }
+
+        document.getElementById('terminalInput').addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') sendCommand();
+        });
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if ((localStorage.getItem('permission') || 'viewer') !== 'admin') {
+                const d = document.getElementById('heroDeleteBtn');
+                if (d) d.style.display = 'none';
+            }
+            loadServers();
+            loadServerInfo();
+            loadLogs();
+            loadLogsConfig();
+            setInterval(pollConsole, 1000);
+            loadServerConfig();
+            loadFiles();
+            loadSchedule();
+            loadBackups();
+            loadBackupConfig();
+            loadPlayers();
+            loadDiscordConfig();
+            setInterval(loadServerInfo, 5000);
+            setInterval(function() {
+                if (window._serverStartedTs) {
+                    const elapsed = Math.floor(Date.now() / 1000) - window._serverStartedTs;
+                    const days = Math.floor(elapsed / 86400);
+                    const hours = Math.floor((elapsed % 86400) / 3600);
+                    const mins = Math.floor((elapsed % 3600) / 60);
+                    const secs = elapsed % 60;
+                    document.getElementById('uptimeDisplay').textContent = days + 'd ' + hours + 'h ' + mins + 'm ' + secs + 's';
+                }
+            }, 1000);
+            setInterval(loadMetrics, 5000);
+
+            // Close modal on click outside
+            document.getElementById('fileEditModal').addEventListener('click', function(e) {
+                if (e.target === this) closeFileModal();
+            });
+        });
+    </script>
+
+    <!-- Mobile dropdown menu -->
+    <div class="mobile-menu-overlay" id="mobileMenuOverlay" onclick="closeMobileMenu()"></div>
+    <div class="mobile-menu-dropdown" id="mobileMenuDropdown">
+        <div class="mobile-menu-section">Navigation</div>
+        <div class="mobile-menu-item" onclick="mobileNavServer('dashboard')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            Dashboard
+        </div>
+        <div class="mobile-menu-item" onclick="mobileNavServer('servers')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M6 6h12M6 12h12M6 18h12"/></svg>
+            Servers
+        </div>
+        <div class="mobile-menu-item" onclick="mobileNavServer('templates')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            Templates
+        </div>
+        <div class="mobile-menu-item" onclick="mobileNavServer('settings')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Settings
+        </div>
+
+        <div class="mobile-menu-section">Servers</div>
+        <div id="mobileMenuServers"></div>
+    </div>
+
+    <script>
+        function mobileNavServer(section) {
+            window.location.href = '/dashboard#' + section;
+            closeMobileMenu();
+        }
+        function mobileTab(tabName) {
+            // Find the tab button and click it
+            var tabs = document.querySelectorAll('.tab');
+            for (var i = 0; i < tabs.length; i++) {
+                if (tabs[i].getAttribute('onclick') && tabs[i].getAttribute('onclick').indexOf("'" + tabName + "'") !== -1) {
+                    tabs[i].click();
+                    break;
+                }
+            }
+            closeMobileMenu();
+        }
+    </script>
+</body>
+</html>"##;
+
+async fn server_detail_page(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    if servers.contains_key(&server_id) {
+        HttpResponse::Ok()
+            .content_type("text/html")
+            .body(HTML_SERVER_DETAIL.replace("__COMMON_JS__", COMMON_JS))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+
+// ============ WebSocket Terminal ============
+
+use actix::{Actor, StreamHandler, AsyncContext, ActorContext};
+use actix_web::HttpRequest;
+use actix_web_actors::ws;
+
+struct TerminalWs {
+    server_id: String,
+    data: web::Data<AppState>,
+    last_output: String,
+}
+
+impl Actor for TerminalWs {
+    type Context = ws::WebsocketContext<Self>;
+
+    fn started(&mut self, ctx: &mut Self::Context) {
+        // Start periodic log streaming
+        ctx.run_interval(std::time::Duration::from_secs(1), |act, ctx| {
+            let servers = act.data.servers.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = servers.get(&act.server_id) {
+                let log_path = format!("{}/{}", s.directory.to_string_lossy(), s.log_location);
+                drop(servers);
+                if let Ok(content) = std::fs::read_to_string(&log_path) {
+                    let lines: Vec<&str> = content.lines().collect();
+                    let start = if lines.len() > 50 { lines.len() - 50 } else { 0 };
+                    let output = lines[start..].join("\n");
+                    if output != act.last_output {
+                        ctx.text(output.clone());
+                        act.last_output = output;
+                    }
+                }
+            } else {
+                drop(servers);
+            }
+        });
+    }
+}
+
+impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for TerminalWs {
+    fn handle(&mut self, msg: Result<ws::Message, ws::ProtocolError>, ctx: &mut Self::Context) {
+        match msg {
+            Ok(ws::Message::Ping(msg)) => ctx.pong(&msg),
+            Ok(ws::Message::Text(text)) => {
+                // Commands are now sent via HTTP /servers/{id}/cmd endpoint
+                let _ = text;
+            }
+            Ok(ws::Message::Binary(bin)) => ctx.binary(bin),
+            Ok(ws::Message::Close(reason)) => {
+                ctx.close(reason);
+                ctx.stop();
+            }
+            _ => (),
+        }
+    }
+}
+
+async fn ws_terminal(
+    req: HttpRequest,
+    stream: web::Payload,
+    path: web::Path<String>,
+    data: web::Data<AppState>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let server_id = path.into_inner();
+    let actor = TerminalWs {
+        server_id,
+        data,
+        last_output: String::new(),
+    };
+    ws::start(actor, &req, stream)
+}
+
+
+pub fn is_process_running(pid: i32) -> bool {
+    match std::process::Command::new("kill").arg("-0").arg(pid.to_string()).output() {
+        Ok(output) => output.status.success(),
+        Err(_) => false,
+    }
+}
+
+pub struct CurseForgeAPI {
+    base_url: String,
+    api_key: String,
+}
+
+impl CurseForgeAPI {
+    pub fn new(api_key: String) -> Self {
+        CurseForgeAPI {
+            base_url: "https://api.curseforge.com/v1".to_string(),
+            api_key,
+        }
+    }
+    pub fn get_modpack_files(&self, modpack_id: i32, page_size: i32, page_index: i32) -> Result<serde_json::Value, String> {
+        let url = format!("{}/mods/{}/files?pageSize={}&pageIndex={}", self.base_url, modpack_id, page_size, page_index);
+        let response = ureq::get(&url)
+            .set("Accept", "application/json")
+            .set("x-api-key", &self.api_key)
+            .call();
+
+        if let Ok(resp) = response {
+            let text = resp.into_string().map_err(|e| format!("HTTP error: {}", e))?;
+            let data: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("JSON parse error: {}", e))?;
+            Ok(data)
+        } else {
+            Err("CurseForge API request failed".to_string())
+        }
+    }
+
+    pub fn download_file(&self, mod_id: i32, file_id: i32) -> Result<Vec<u8>, String> {
+        // Get file metadata to find download URL
+        let url = format!("{}/mods/{}/files/{}", self.base_url, mod_id, file_id);
+        let response = ureq::get(&url)
+            .set("Accept", "application/json")
+            .set("x-api-key", &self.api_key)
+            .call()
+            .map_err(|e| format!("Failed to get file metadata: {}", e))?;
+        let text = response.into_string().map_err(|e| format!("Read error: {}", e))?;
+        let data: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("JSON parse error: {}", e))?;
+        let download_url = data.get("data")
+            .and_then(|d| d.get("downloadUrl"))
+            .and_then(|u| u.as_str())
+            .ok_or("No download URL found")?;
+
+        // Download the file
+        let response = ureq::get(download_url)
+            .call()
+            .map_err(|e| format!("Download failed: {}", e))?;
+        let mut reader = response.into_reader();
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf)
+            .map_err(|e| format!("Read error: {}", e))?;
+        Ok(buf)
+    }
+}
+
+// ============ Modpack Install ============
+
+pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, server_id: &str, progress: &std::sync::Mutex<std::collections::HashMap<String, String>>) -> Result<(String, i32), String> {
+    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Fetching modpack info...".to_string()); }
+    let files_data = cf.get_modpack_files(modpack_id, 10, 0)?;
+
+    let file_info = files_data.get("data")
+        .and_then(|d| d.get(0))
+        .ok_or("No files found")?;
+
+    let file_id = file_info.get("id")
+        .and_then(|id| id.as_i64())
+        .ok_or("No file ID")? as i32;
+
+    // Prefer server pack if available
+    let server_pack_id = file_info.get("serverPackFileId")
+        .and_then(|id| id.as_i64())
+        .map(|id| id as i32);
+
+    let download_file_id = server_pack_id.unwrap_or(file_id);
+
+    let file_name = file_info.get("fileName")
+        .and_then(|n| n.as_str())
+        .unwrap_or("modpack.zip")
+        .to_string();
+
+    let display_name = file_info.get("displayName")
+        .and_then(|n| n.as_str())
+        .unwrap_or("Unknown")
+        .to_string();
+
+    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Downloading modpack (this may take a while)...".to_string()); }
+    let file_data = cf.download_file(modpack_id, download_file_id)?;
+
+    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Extracting modpack...".to_string()); }
+    let zip_path = format!("{}/{}", server_dir, file_name);
+    fs::write(&zip_path, &file_data)
+        .map_err(|e| format!("Write error: {}", e))?;
+
+    let cursor = std::io::Cursor::new(&file_data);
+    let mut zip = ZipArchive::new(cursor)
+        .map_err(|e| format!("Zip error: {}", e))?;
+    zip.extract(server_dir)
+        .map_err(|e| format!("Extract error: {}", e))?;
+
+    // Write eula.txt
+    let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
+
+    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Installing Forge (this may take a while)...".to_string()); }
+    // Try to download and install Forge for Minecraft 1.12.2
+    let forge_version = "1.12.2-14.23.5.2854";
+    let forge_installer_url = format!(
+        "https://maven.minecraftforge.net/net/minecraftforge/forge/{}/forge-{}-installer.jar",
+        forge_version, forge_version
+    );
+    let forge_installed = match ureq::get(&forge_installer_url).call() {
+        Ok(resp) => {
+            let mut reader = resp.into_reader();
+            let mut buf = Vec::new();
+            if reader.read_to_end(&mut buf).is_ok() {
+                let installer_path = format!("{}/forge-installer.jar", server_dir);
+                if std::fs::write(&installer_path, &buf).is_ok() {
+                    // Run the installer
+                    let output = std::process::Command::new("java")
+                        .arg("-jar")
+                        .arg(&installer_path)
+                        .arg("--installServer")
+                        .current_dir(server_dir)
+                        .output();
+                    if output.map(|o| o.status.success()).unwrap_or(false) {
+                        // Find the forge universal jar
+                        let forge_jar = std::fs::read_dir(server_dir).ok()
+                            .and_then(|entries| entries.filter_map(|e| e.ok()).find(|e| {
+                                let name = e.file_name().to_string_lossy().to_string();
+                                name.starts_with("forge") && name.ends_with(".jar") && !name.contains("installer")
+                            }))
+                            .map(|e| e.file_name().to_string_lossy().to_string());
+                        if let Some(jar_name) = forge_jar {
+                            let java_path = resolve_java("8");
+                            let script = format!(
+                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec {} -Xmx2G -Xms2G -jar {} nogui\n",
+                                java_path, jar_name
+                            );
+                            let _ = std::fs::write(format!("{}/start.sh", server_dir), script);
+                            let _ = std::fs::set_permissions(
+                                std::path::PathBuf::from(format!("{}/start.sh", server_dir)),
+                                std::os::unix::fs::PermissionsExt::from_mode(0o755)
+                            );
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        Err(_) => false,
+    };
+
+    if !forge_installed {
+        // Fallback: provide instructions
+        let start_script = format!("{}/start.sh", server_dir);
+        let script_content = "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\n# Forge not auto-installed.\n# Download Forge installer for Minecraft 1.12.2 from https://files.minecraftforge.net/\n# Run: java -jar forge-1.12.2-XXXX-installer.jar --installServer\n# Then update this script.\necho 'Forge not installed. Please install Forge first.'\n";
+        let _ = std::fs::write(&start_script, script_content);
+        let _ = std::fs::set_permissions(
+            std::path::PathBuf::from(&start_script),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755)
+        );
+    }
+
+    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Done!".to_string()); }
+    Ok((display_name, download_file_id))
+}
+
+// ============ HTML Frontend ============
+// ============ API Handlers ============
+
+pub async fn login_user(
+    data: web::Data<AppState>,
+    payload: web::Json<LoginRequest>,
+) -> impl Responder {
+    let users = data.users.lock().unwrap_or_else(|e| e.into_inner());
+    let user = users.get(&payload.username);
+
+    match user {
+        Some(u) if verify_password(&payload.password, &u.password_hash) => {
+            let token = format!("token_{}_{}", payload.username, Uuid::new_v4().to_string().replace("-", ""));
+            let perm = u.permission_level.clone();
+            drop(users);
+            data.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), Session {
+                username: payload.username.clone(),
+                permission_level: perm.clone(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            });
+            HttpResponse::Ok()
+                .cookie(
+                    actix_web::cookie::Cookie::build("mc_session", token.clone())
+                        .path("/")
+                        .http_only(true)
+                        .same_site(actix_web::cookie::SameSite::Lax)
+                        .max_age(actix_web::cookie::time::Duration::days(7))
+                        .finish(),
+                )
+                .json(json!({
+                    "token": token,
+                    "username": payload.username,
+                    "permission_level": perm
+                }))
+        }
+        _ => HttpResponse::Unauthorized().json(json!({"error": "Invalid credentials"})),
+    }
+}
+
+pub async fn list_servers(
+    data: web::Data<AppState>,
+) -> impl Responder {
+    // Crash detection: check if server PIDs are still running
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    for config in servers.values_mut() {
+        if let Some(pid) = config.pid {
+            if config.status == ServerStatus::Running && !is_process_running(pid) {
+                config.status = ServerStatus::Error;
+                eprintln!("[CRASH] Server {} (PID {}) crashed - status set to Error", config.id, pid);
+            }
+        }
+    }
+    let json = serde_json::to_string(&servers.values().collect::<Vec<_>>()).unwrap_or_default();
+    HttpResponse::Ok().body(json)
+}
+
+pub async fn create_server(
+    data: web::Data<AppState>,
+    payload: web::Json<CreateServerRequest>,
+) -> impl Responder {
+    let name = payload.name.clone();
+    let modpack_id = payload.modpack_id;
+    let server_type = payload.server_type.clone().unwrap_or_else(|| "vanilla".to_string());
+    let mc_version = payload.mc_version.clone().unwrap_or_else(|| "26.3".to_string());
+    let memory = payload.memory.clone().unwrap_or_else(|| "2G".to_string());
+    let startup_file = payload.startup_file.clone().unwrap_or_else(|| "start.sh".to_string());
+    let auto_update = payload.auto_update.unwrap_or(false);
+    let accept_eula = payload.accept_eula.unwrap_or(true);
+
+ // Restrict ids to a safe charset: they end up in HTML attributes,
+    // element ids and URL segments.
+    let server_id: String = name
+        .replace(" ", "-")
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
+        .collect();
+    let server_dir = format!("./servers/{}", server_id);
+
+    // Check if exists (brief lock)
+    {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        if servers.contains_key(&name) {
+            return HttpResponse::Conflict().json(json!({"error": "Server already exists"}));
+        }
+    }
+
+    if let Err(e) = std::fs::create_dir_all(&server_dir) {
+        return HttpResponse::InternalServerError().body(format!("Failed to create server dir: {}", e));
+    }
+
+    // ============ Download server software ============
+    if modpack_id > 0 {
+        // Run CurseForge download in background thread to avoid blocking
+        let data_clone = data.clone();
+        let server_id_clone = server_id.clone();
+        let server_dir_clone = server_dir.clone();
+        let name_clone = name.clone();
+        let auto_update_clone = auto_update;
+        let _accept_eula_clone = accept_eula;
+        let memory_clone = memory.clone();
+        let startup_file_clone = startup_file.clone();
+        let modpack_id_val = modpack_id;
+
+        { let mut p = data.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.clone(), "Starting...".to_string()); }
+
+        std::thread::spawn(move || {
+            let cf = CurseForgeAPI::new(data_clone.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            let (version, installed_file_id) = match install_modpack(&cf, modpack_id_val, &server_dir_clone, &server_id_clone, &data_clone.creation_progress) {
+                Ok((display_name, file_id)) => {
+                    (format!("curseforge-{}", display_name), Some(file_id))
+                }
+                Err(e) => {
+                    eprintln!("CurseForge install error: {}", e);
+                    { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), format!("Error: {}", e)); }
+                    ("1.20.1".to_string(), None)
+                }
+            };
+
+            let config = ServerConfig {
+                id: server_id_clone.clone(),
+                name: name_clone.clone(),
+                directory: std::path::PathBuf::from(&server_dir_clone),
+                version: version.clone(),
+                status: ServerStatus::Stopped,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                started_at: None,
+                started_timestamp: None,
+                curseforge_id: Some(modpack_id_val),
+                installed_file_id,
+                server_type: "curseforge".to_string(),
+                auto_update: auto_update_clone,
+                pid: None,
+                child: None,
+                startup_file: startup_file_clone.clone(),
+                log_location: "logs/latest.log".to_string(),
+                java_override: "".to_string(),
+                execution_command: format!("./{}", startup_file_clone),
+                stop_command: "stop".to_string(),
+                autostart_delay: 10,
+                server_ip: "0.0.0.0".to_string(),
+                server_port: "25565".to_string(),
+                shutdown_timeout: 60,
+                ignored_crash_codes: "0".to_string(),
+                remove_old_logs: 0,
+                auto_start: false,
+                crash_detection: true,
+                memory: memory_clone.clone(),
+                last_backup: None,
+                discord_webhook_url: None,
+                backup_interval_minutes: None,
+                update_check_interval_minutes: None,
+                backup_retention_count: Some(5),
+                max_logs: Some(10),
+            };
+
+            {
+                let mut servers = data_clone.servers.write().unwrap_or_else(|e| e.into_inner());
+                servers.insert(server_id_clone.clone(), config);
+                let _ = save_servers_to_disk(&servers);
+            }
+            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Done!".to_string()); }
+        });
+
+        return HttpResponse::Accepted().json(json!({
+            "id": server_id,
+            "name": name,
+            "status": "creating",
+            "message": "Download started in background"
+        }));
+    }
+
+    // Run all server creation in background thread (avoids blocking HTTP request)
+    {
+        let data_clone = data.clone();
+        let server_id_clone = server_id.clone();
+        let server_dir_clone = server_dir.clone();
+        let name_clone = name.clone();
+        let auto_update_clone = auto_update;
+        let memory_clone = memory.clone();
+        let startup_file_clone = startup_file.clone();
+        let server_type_clone = server_type.clone();
+        let mc_version_clone = mc_version.clone();
+        let accept_eula_clone = accept_eula;
+        let modpack_id_clone = modpack_id;
+        let java_override_clone = default_java_for_mc_version(&mc_version).to_string();
+
+        std::thread::spawn(move || {
+            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Starting...".to_string()); }
+            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Downloading...".to_string()); }
+            let (version, installed_file_id) = {
+                let download_result = download_server_jar(&server_type_clone, &mc_version_clone, &server_dir_clone);
+                match download_result {
+                    Ok(jar_name) => {
+                        let start_script = format!("{}/start.sh", server_dir_clone);
+                        // Handle different jar types: run.sh (modern Forge) vs .jar files
+                        let script_content = if jar_name.ends_with(".sh") {
+                            // For Forge run.sh, set JAVA_HOME based on configured Java override
+                            let java_path = resolve_java(&java_override_clone);
+                            let java_dir = std::path::Path::new(&java_path)
+                                .parent()
+                                .map(|p| p.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let java_home_export = if java_dir.is_empty() {
+                                String::new()
+                            } else {
+                                format!("export PATH=\"{}:$PATH\"
+export JAVA_HOME=\"{}\"\n", java_dir, java_dir)
+                            };
+                            format!(
+                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\n{}exec ./{} nogui\n",
+                                java_home_export, jar_name
+                            )
+                        } else {
+                            format!(
+                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec java -Xmx{} -Xms{} -jar {} nogui\n",
+                                memory_clone, memory_clone, jar_name
+                            )
+                        };
+                        let _ = std::fs::write(&start_script, script_content);
+                        let _ = std::fs::set_permissions(&start_script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+                        if accept_eula_clone {
+                            let _ = std::fs::write(format!("{}/eula.txt", server_dir_clone), "eula=true\n");
+                        }
+                        { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Downloaded server jar...".to_string()); }
+                        (mc_version_clone.clone(), None)
+                    }
+                    Err(e) => {
+                        eprintln!("Server download error: {}", e);
+                        let start_script = format!("{}/start.sh", server_dir_clone);
+                        let script_content =
+                            "#!/bin/bash\ncd $(dirname $0)\n# No server jar downloaded yet.\nexec echo 'Server not configured.'\n";
+                        let _ = std::fs::write(&start_script, script_content);
+                        let _ = std::fs::set_permissions(&start_script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+                        ("1.20.1".to_string(), None)
+                    }
+                }
+            };
+
+            let config = ServerConfig {
+                id: server_id_clone.clone(),
+                name: name_clone.clone(),
+                directory: std::path::PathBuf::from(&server_dir_clone),
+                version: version.clone(),
+                status: ServerStatus::Stopped,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                started_at: None,
+                started_timestamp: None,
+                curseforge_id: if modpack_id_clone > 0 { Some(modpack_id_clone) } else { None },
+                installed_file_id,
+                server_type: if modpack_id_clone > 0 { "curseforge".to_string() } else { server_type_clone.clone() },
+                auto_update: auto_update_clone,
+                pid: None,
+                child: None,
+                startup_file: startup_file_clone.clone(),
+                log_location: "logs/latest.log".to_string(),
+                java_override: "".to_string(),
+                execution_command: format!("./{}", startup_file_clone),
+                stop_command: "stop".to_string(),
+                autostart_delay: 10,
+                server_ip: "0.0.0.0".to_string(),
+                server_port: "25565".to_string(),
+                shutdown_timeout: 60,
+                ignored_crash_codes: "0".to_string(),
+                remove_old_logs: 0,
+                auto_start: false,
+                crash_detection: true,
+                memory: memory_clone.clone(),
+                last_backup: None,
+                discord_webhook_url: None,
+                backup_interval_minutes: None,
+                update_check_interval_minutes: None,
+                backup_retention_count: Some(5),
+                max_logs: Some(10),
+            };
+
+            {
+                let mut servers = data_clone.servers.write().unwrap_or_else(|e| e.into_inner());
+                servers.insert(server_id_clone.clone(), config);
+                let _ = save_servers_to_disk(&servers);
+            }
+            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Done!".to_string()); }
+        });
+    }
+
+    HttpResponse::Accepted().json(json!({
+        "id": server_id,
+        "name": name,
+        "status": "creating",
+        "message": "Server creation started in background"
+    }))
+}
+
+// ============ Server Jar Download Helpers ============
+
+fn default_java_for_mc_version(mc_version: &str) -> &'static str {
+    let parts: Vec<&str> = mc_version.split('.').collect();
+    let major: u64 = parts.first().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let minor: u64 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    // Minecraft 1.12 and below → Java 8
+    // Minecraft 1.13 - 1.16 → Java 11
+    // Minecraft 1.17 - 1.20.4 → Java 17
+    // Minecraft 1.20.5+ → Java 21
+    // Minecraft 26+ → Java 25
+    if major == 1 {
+        match minor {
+            1..=12 => "8",
+            13..=16 => "11",
+            17..=20 => "17",
+            _ => "21",
+        }
+    } else if major >= 26 {
+        "25"
+    } else {
+        "21"
+    }
+}
+
+pub fn download_server_jar(server_type: &str, mc_version: &str, server_dir: &str) -> Result<String, String> {
+    match server_type {
+        "vanilla" => download_vanilla_jar(mc_version, server_dir),
+        "paper" => download_paper_jar(mc_version, server_dir),
+        "fabric" => download_fabric_jar(mc_version, server_dir),
+        "forge" => download_forge_jar(mc_version, server_dir),
+        "curseforge" => Err("CurseForge requires a modpack ID".to_string()),
+        "manual" => Err("Manual: please upload your .zip via the Files tab".to_string()),
+        _ => Err(format!("Unknown server type: {}", server_type)),
+    }
+}
+
+pub fn download_vanilla_jar(mc_version: &str, server_dir: &str) -> Result<String, String> {
+    // Get version manifest from Mojang
+    let _ = mc_version;
+    let manifest_url = "https://launchermeta.mojang.com/mc/game/version_manifest.json";
+
+    let response = ureq::get(manifest_url)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Failed to fetch version manifest: {}", e))?;
+
+    let text = response.into_string().map_err(|e| format!("Read error: {}", e))?;
+    let data: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("JSON parse error: {}", e))?;
+
+    // Find the version in the manifest
+    let versions = data.get("versions")
+        .and_then(|v| v.as_array())
+        .ok_or("No versions in manifest")?;
+
+    let version_info = versions.iter().find(|v| {
+        v.get("id").and_then(|id| id.as_str()) == Some(mc_version)
+    }).ok_or(format!("Version {} not found", mc_version))?;
+
+    let version_url = version_info.get("url")
+        .and_then(|u| u.as_str())
+        .ok_or("No version URL")?;
+
+    // Fetch version metadata to get server download URL
+    let version_response = ureq::get(version_url)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Failed to fetch version metadata: {}", e))?;
+
+    let version_text = version_response.into_string().map_err(|e| format!("Read error: {}", e))?;
+    let version_data: serde_json::Value = serde_json::from_str(&version_text)
+        .map_err(|e| format!("JSON parse error: {}", e))?;
+
+    let downloads = version_data.get("downloads")
+        .and_then(|d| d.get("server"))
+        .ok_or("No server download in version metadata")?;
+
+    let jar_url = downloads.get("url")
+        .and_then(|u| u.as_str())
+        .ok_or("No server jar URL")?;
+
+    let jar_name = format!("minecraft_server_{}.jar", mc_version);
+
+    // Download the jar
+    let jar_response = ureq::get(jar_url)
+        .call()
+        .map_err(|e| format!("Failed to download server jar: {}", e))?;
+
+    let mut reader = jar_response.into_reader();
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf)
+        .map_err(|e| format!("Read error: {}", e))?;
+
+    let jar_path = format!("{}/{}", server_dir, jar_name);
+    std::fs::create_dir_all(server_dir)
+        .map_err(|e| format!("Failed to create server directory: {}", e))?;
+    std::fs::write(&jar_path, &buf)
+        .map_err(|e| format!("Write error: {}", e))?;
+
+    Ok(jar_name)
+}
+
+pub fn download_paper_jar(mc_version: &str, server_dir: &str) -> Result<String, String> {
+    // PaperMC v3 API (https://fill.papermc.io/v3)
+    // v2 API (api.papermc.io) was disabled July 1, 2026
+    // API returns a JSON array directly
+    let builds_url = format!("https://fill.papermc.io/v3/projects/paper/versions/{}/builds", mc_version);
+    let response = ureq::get(&builds_url)
+        .set("User-Agent", "mc-web-manager/1.0")
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Failed to fetch Paper builds: {}", e))?;
+
+    let text = response.into_string().map_err(|e| format!("Read error: {}", e))?;
+    let builds: Vec<serde_json::Value> = serde_json::from_str(&text)
+        .map_err(|e| format!("JSON parse error: {}", e))?;
+
+    // Filter for stable builds only (not experimental)
+    let stable_builds: Vec<&serde_json::Value> = builds.iter().filter(|b| {
+        b.get("channel").and_then(|c| c.as_str()).unwrap_or("") == "STABLE"
+    }).collect();
+
+    let builds_to_use: Vec<&serde_json::Value> = if !stable_builds.is_empty() {
+        stable_builds
+    } else {
+        builds.iter().collect()
+    };
+
+    let latest_build = builds_to_use.iter().last()
+        .ok_or("No builds available")?;
+
+    let _build_number = latest_build.get("id")
+        .and_then(|b| b.as_i64())
+        .ok_or("No build id")?;
+
+    // v3 API uses downloads.server:default instead of downloads.application
+    let server_download = latest_build.get("downloads")
+        .and_then(|d| d.get("server:default"))
+        .ok_or("No server download")?;
+
+    let jar_name = server_download.get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("paper.jar")
+        .to_string();
+
+    let jar_url = server_download.get("url")
+        .and_then(|u| u.as_str())
+        .ok_or("No jar URL")?;
+
+    // Get expected SHA256 from checksums
+    let expected_sha256 = server_download.get("checksums")
+        .and_then(|c| c.get("sha256"))
+        .and_then(|s| s.as_str());
+
+    // Download the jar
+    let jar_response = ureq::get(jar_url)
+        .set("User-Agent", "mc-web-manager/1.0")
+        .call()
+        .map_err(|e| format!("Failed to download Paper jar: {}", e))?;
+
+    let mut reader = jar_response.into_reader();
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf)
+        .map_err(|e| format!("Read error: {}", e))?;
+
+    // Verify SHA256 if provided by PaperMC API
+    if let Some(expected_hash) = expected_sha256 {
+        let mut hasher = Sha256::new();
+        hasher.update(&buf);
+        let result = hasher.finalize();
+        let actual_hash = format!("{:x}", result);
+        if actual_hash != expected_hash {
+            return Err(format!("SHA256 mismatch: expected {}, got {}", expected_hash, actual_hash));
+        }
+    }
+
+    let jar_path = format!("{}/{}", server_dir, jar_name);
+    std::fs::create_dir_all(server_dir)
+        .map_err(|e| format!("Failed to create server directory: {}", e))?;
+    std::fs::write(&jar_path, &buf)
+        .map_err(|e| format!("Write error: {}", e))?;
+
+    Ok(jar_name)
+}
+
+
+pub fn download_fabric_jar(_mc_version: &str, server_dir: &str) -> Result<String, String> {
+    // Download Fabric installer jar
+    let installer_version = "1.1.2";
+    let installer_url = format!(
+        "https://maven.fabricmc.net/net/fabricmc/fabric-installer/{}/fabric-installer-{}.jar",
+        installer_version, installer_version
+    );
+
+    let jar_response = ureq::get(&installer_url)
+        .call()
+        .map_err(|e| format!("Failed to download Fabric installer: {}", e))?;
+
+    let mut reader = jar_response.into_reader();
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf)
+        .map_err(|e| format!("Read error: {}", e))?;
+
+    let installer_name = format!("fabric-installer-{}.jar", installer_version);
+    let installer_path = format!("{}/{}", server_dir, installer_name);
+    std::fs::write(&installer_path, &buf)
+        .map_err(|e| format!("Write error: {}", e))?;
+
+    // Run the Fabric installer using the configured Java
+    let java = resolve_java("");
+    let installer_output = std::process::Command::new(&java)
+        .arg("-jar")
+        .arg(&installer_name)
+        .arg("server")
+        .arg("-downloadMinecraft")
+        .current_dir(server_dir)
+        .output();
+
+    match installer_output {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Fabric installer failed (exit code {}): {}", output.status.code().unwrap_or(-1), stderr.trim()));
+        }
+        Err(e) => {
+            return Err(format!("Failed to run Fabric installer: {}", e));
+        }
+    }
+
+    // Find the fabric-server-launch.jar that the installer created
+    let launch_jar = std::fs::read_dir(server_dir)
+        .map_err(|e| format!("Cannot read server dir: {}", e))?
+        .filter_map(|e| e.ok())
+        .find(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name == "fabric-server-launch.jar"
+        })
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .ok_or_else(|| "fabric-server-launch.jar not found after Fabric install".to_string())?;
+
+    // Write eula.txt
+    let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
+
+    Ok(launch_jar)
+}
+
+pub fn download_forge_jar(mc_version: &str, server_dir: &str) -> Result<String, String> {
+    // Known Forge versions for popular MC versions
+    let forge_version = match mc_version {
+        "1.16.5" => "36.2.0",
+        "1.18.2" => "40.2.0",
+        "1.19.4" => "45.2.0",
+        "1.20.1" => "47.4.5",
+        "1.20.4" => "49.0.4",
+        "1.20.6" => "50.1.0",
+        "1.21" => "51.0.0",
+        "1.21.1" => "52.0.0",
+        "1.21.4" => "54.0.0",
+        "26.3" => "66.1.5",
+        _ => return Err(format!("Forge version not available for Minecraft {}. Use Launch Parameters tab to configure manually with a custom execution command.", mc_version)),
+    };
+
+    let installer_url = format!(
+        "https://maven.minecraftforge.net/net/minecraftforge/forge/{}-{}/forge-{}-{}-installer.jar",
+        mc_version, forge_version, mc_version, forge_version
+    );
+
+    let jar_response = ureq::get(&installer_url)
+        .call()
+        .map_err(|e| format!("Failed to download Forge installer: {}", e))?;
+
+    let mut reader = jar_response.into_reader();
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf)
+        .map_err(|e| format!("Read error: {}", e))?;
+
+    let installer_name = format!("forge-{}-{}-installer.jar", mc_version, forge_version);
+    let installer_path = format!("{}/{}", server_dir, installer_name);
+    std::fs::write(&installer_path, &buf)
+        .map_err(|e| format!("Write error: {}", e))?;
+
+    // Run the Forge installer using the configured Java
+    let java = resolve_java("");
+    let installer_output = std::process::Command::new(&java)
+        .arg("-jar")
+        .arg(&installer_name)
+        .arg("--installServer")
+        .current_dir(server_dir)
+        .output();
+
+    match installer_output {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Forge installer failed (exit code {}): {}", output.status.code().unwrap_or(-1), stderr.trim()));
+        }
+        Err(e) => {
+            return Err(format!("Failed to run Forge installer: {}", e));
+        }
+    }
+
+    // Find the forge universal jar or run.sh that the installer created
+    let entries: Vec<_> = std::fs::read_dir(server_dir)
+        .map_err(|e| format!("Cannot read server dir: {}", e))?
+        .filter_map(|e| e.ok())
+        .collect();
+
+    // First look for forge-*-universal.jar
+    let universal_jar = entries.iter().find(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        name.starts_with("forge-") && name.contains("-universal.jar")
+    });
+
+    // Then look for run.sh (modern Forge)
+    let run_sh = entries.iter().find(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        name == "run.sh"
+    });
+
+    let server_jar = universal_jar
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .or_else(|| run_sh.map(|e| e.file_name().to_string_lossy().to_string()))
+        .ok_or_else(|| format!("No forge server jar or run.sh found after Forge install for MC {}. Check installer logs for errors.", mc_version))?;
+
+    // Write eula.txt
+    let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
+
+    Ok(server_jar)
+}
+
+
+pub fn check_server_permission(
+    servers: &std::sync::RwLock<HashMap<String, ServerConfig>>,
+    server_id: &str,
+    username: &str,
+    user_perm: &str,
+) -> bool {
+    // Per-server sharing was removed: every authenticated user can see every
+    // server. This is therefore only an existence check plus a role gate.
+    let _ = username;
+    let servers = servers.read().unwrap_or_else(|e| e.into_inner());
+    if servers.get(server_id).is_none() {
+        return false;
+    }
+    matches!(user_perm, "admin" | "user" | "viewer")
+}
+
+/// Safely resolve a sub-path within a base directory, preventing path traversal.
+/// Returns None if the resolved path escapes the base directory.
+pub fn safe_resolve_path(base: &std::path::Path, sub: &str) -> Option<std::path::PathBuf> {
+    if sub.is_empty() {
+        return Some(base.to_path_buf());
+    }
+    // Reject absolute paths and paths with parent traversal
+    let sub_path = std::path::Path::new(sub);
+    if sub_path.is_absolute() {
+        return None;
+    }
+    for component in sub_path.components() {
+        match component {
+            std::path::Component::ParentDir => return None,
+            std::path::Component::RootDir => return None,
+            std::path::Component::Prefix(_) => return None,
+            _ => {}
+        }
+    }
+    let joined = base.join(sub_path);
+    // Canonicalize base to resolve symlinks
+    let canonical_base = std::fs::canonicalize(base).ok()?;
+    // If target exists, canonicalize and check
+    if joined.exists() {
+        let canonical_joined = std::fs::canonicalize(&joined).ok()?;
+        if canonical_joined.starts_with(&canonical_base) {
+            return Some(canonical_joined);
+        }
+        return None;
+    }
+    // For non-existent targets (writes), check parent
+    if let Some(parent) = joined.parent() {
+        if parent.exists() {
+            let canonical_parent = std::fs::canonicalize(parent).ok()?;
+            if canonical_parent.starts_with(&canonical_base) {
+                return Some(joined);
+            }
+        } else {
+            // Parent doesn't exist yet - validate the path components are safe
+            // (already checked above for ParentDir/RootDir/Prefix)
+            return Some(joined);
+        }
+    }
+    None
+}
+
+pub fn hash_password(password: &str) -> String {
+    use pbkdf2::pbkdf2;
+    use sha2::Sha256;
+    use hmac::Hmac;
+
+    let mut salt = [0u8; 16];
+    getrandom::getrandom(&mut salt).unwrap();
+    let mut hash = [0u8; 32];
+    pbkdf2::<Hmac<Sha256>>(password.as_bytes(), &salt, 100_000, &mut hash);
+
+    format!("pbkdf2:100000:{}:{}",
+        hex_encode(&salt),
+        hex_encode(&hash))
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    let parts: Vec<&str> = stored.split(':').collect();
+    if parts.len() != 4 || parts[0] != "pbkdf2" {
+        return password == stored;
+    }
+    let rounds: u32 = parts[1].parse().unwrap_or(100_000);
+    let salt = hex_decode(parts[2]);
+    let expected_hash = hex_decode(parts[3]);
+
+    let mut hash = vec![0u8; expected_hash.len()];
+    pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha256>>(password.as_bytes(), &salt, rounds, &mut hash);
+
+    hash == expected_hash
+}
+
+pub fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub fn hex_decode(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i+2], 16).unwrap_or(0))
+        .collect()
+}
+
+pub fn apply_server_properties(dir: &str, name: &str, ip: &str, port: &str) {
+    let props_path = format!("{}/server.properties", dir);
+    let content = std::fs::read_to_string(&props_path).unwrap_or_default();
+    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+    let mut has_motd = false;
+    let mut has_ip = false;
+    let mut has_port = false;
+    for line in lines.iter_mut() {
+        if line.starts_with("motd=") {
+            *line = format!("motd={}", name);
+            has_motd = true;
+        } else if line.starts_with("server-ip=") {
+            *line = format!("server-ip={}", ip);
+            has_ip = true;
+        } else if line.starts_with("server-port=") {
+            *line = format!("server-port={}", port);
+            has_port = true;
+        }
+    }
+    if !has_motd { lines.push(format!("motd={}", name)); }
+    if !has_ip { lines.push(format!("server-ip={}", ip)); }
+    if !has_port { lines.push(format!("server-port={}", port)); }
+    let _ = std::fs::write(&props_path, lines.join("\n") + "\n");
+}
+
+pub fn save_servers_to_disk(servers: &HashMap<String, ServerConfig>) -> std::io::Result<()> {
+    let list: Vec<&ServerConfig> = servers.values().collect();
+    let json = serde_json::to_string_pretty(&list).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all("./servers")?;
+    // Write to a temp file and rename it into place: a reader never observes a
+    // half-written config, and a crash mid-write cannot corrupt servers.json.
+    let tmp_path = "./servers/servers.json.tmp";
+    std::fs::write(tmp_path, json)?;
+    std::fs::rename(tmp_path, "./servers/servers.json")?;
+    Ok(())
+}
+
+// ============ Storage ============
+
+// ============ Crash Detection ============
+
+fn resolve_java(java_override: &str) -> String {
+    if java_override.is_empty() {
+        return "java".to_string();
+    }
+
+    // Try multiple possible installation paths for each Java version
+    let paths = vec![
+        // Temurin/Adoptium (installed by our installer)
+        format!("/usr/lib/jvm/temurin-{}-jdk-amd64/bin/java", java_override),
+        format!("/usr/lib/jvm/temurin-{}-jre-amd64/bin/java", java_override),
+        // OpenJDK (Ubuntu/Debian default)
+        format!("/usr/lib/jvm/java-{}-openjdk-amd64/bin/java", java_override),
+        format!("/usr/lib/jvm/java-1.{}-openjdk-amd64/bin/java", java_override),
+        format!("/usr/lib/jvm/java-{}-openjdk/bin/java", java_override),
+        // Generic
+        format!("/usr/lib/jvm/{}/bin/java", java_override),
+        // Common alternatives
+        format!("/opt/java-{}/bin/java", java_override),
+        format!("/opt/jdk-{}/bin/java", java_override),
+    ];
+
+    for p in &paths {
+        if !p.is_empty() && std::path::Path::new(p).exists() {
+            return p.clone();
+        }
+    }
+
+    // Fall back to system java
+    "java".to_string()
+}
+
+fn find_java_child_pid(parent_pid: i32) -> Option<i32> {
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if let Ok(pid) = name_str.parse::<i32>() {
+                if pid <= 0 { continue; }
+                let stat_path = format!("/proc/{}/stat", pid);
+                if let Ok(stat) = std::fs::read_to_string(&stat_path) {
+                    let parts: Vec<&str> = stat.split_whitespace().collect();
+                    if parts.len() >= 4 {
+                        if let Ok(ppid) = parts[3].parse::<i32>() {
+                            if ppid == parent_pid {
+                                let cmdline = std::fs::read_to_string(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
+                                if cmdline.contains("java") {
+                                    return Some(pid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Launch a server's process. Shared by the HTTP handler and the boot auto-start
+/// task so both take exactly the same short critical sections.
+/// Returns the pid, or (HTTP status, message) on failure.
+async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i32, (u16, String)> {
+
+    // ---- Phase 1: short write lock - claim the server and snapshot its config.
+    // Everything slow (subprocesses, sleeps, spawning) happens below with no
+    // lock held, so a start never blocks stats polling or any other request.
+    let (directory, log_location, execution_command, startup_file, memory, java_override, mc_version, cfg_name, server_ip, server_port) = {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        let Some(config) = servers.get_mut(server_id) else {
+            return Err((404, "Server not found".to_string()));
+        };
+        config.status = ServerStatus::Starting;
+        (
+            config.directory.to_string_lossy().to_string(),
+            config.log_location.clone(),
+            config.execution_command.clone(),
+            config.startup_file.clone(),
+            config.memory.clone(),
+            config.java_override.clone(),
+            config.version.clone(),
+            config.name.clone(),
+            config.server_ip.clone(),
+            config.server_port.clone(),
+        )
+    };
+
+    // Await with no lock held.
+    {
+        let mut output = data.server_output.write().await;
+        output.insert(server_id.to_string(), std::collections::VecDeque::new());
+    }
+
+    let set_status = |status: ServerStatus| {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(cfg) = servers.get_mut(server_id) {
+            cfg.status = status;
+        }
+    };
+
+    // ---- Phase 2: no lock held ----
+    let dir = std::fs::canonicalize(&directory)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| directory.clone());
+    let logs_dir = format!("{}/logs", dir);
+    let _ = std::fs::create_dir_all(&logs_dir);
+    apply_server_properties(&dir, &cfg_name, &server_ip, &server_port);
+
+    // Kill any existing process from PID file before starting
+    let pid_file = format!("{}/server.pid", dir);
+    if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
+        if let Ok(pid) = pid_content.trim().parse::<i32>() {
+            let _ = std::process::Command::new("kill")
+                .arg("-9")
+                .arg(pid.to_string())
+                .output();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
+    // Remove stale session.lock file if present (from crashed/killed server)
+    let session_lock = format!("{}/world/session.lock", dir);
+    if std::path::Path::new(&session_lock).exists() {
+        let _ = std::fs::remove_file(&session_lock);
+    }
+
+    // Use execution_command from launch params, fallback to startup_file, then ./start.sh
+    let startup_cmd = if !execution_command.is_empty() {
+        execution_command
+    } else if !startup_file.is_empty() {
+        if startup_file.ends_with(".jar") {
+            // Java jar: use memory and java_override
+            let mem = if !memory.is_empty() { memory } else { "2G".to_string() };
+            let java = resolve_java(&java_override);
+
+            // Java version compatibility warning
+            let java_version = std::process::Command::new(&java).arg("-version").output()
+                .ok().and_then(|out| {
+                    String::from_utf8_lossy(&out.stderr).split('"').nth(1)
+                        .and_then(|s| s.split('.').next())
+                        .and_then(|s| s.parse::<u64>().ok())
+                });
+            let mc_ver = mc_version.split('.').next().and_then(|s| s.parse::<u64>().ok());
+            if let (Some(jv), Some(mv)) = (java_version, mc_ver) {
+                let required = match mv {
+                    1..=12 => 8,
+                    13..=16 => 11,
+                    17..=20 => 17,
+                    21..=25 => 21,
+                    _ => 25,
+                };
+                if jv < required {
+                    eprintln!("WARNING: Minecraft {} needs Java {} but found Java {}", mv, required, jv);
+                }
+            }
+
+            format!("{} -Xmx{} -Xms{} -jar {} nogui", java, mem, mem, startup_file)
+        } else {
+            // Shell script or executable
+            format!("./{}", startup_file)
+        }
+    } else {
+        "./start.sh".to_string()
+    };
+
+    // Validate startup command for shell injection
+    if startup_cmd.contains(';') || startup_cmd.contains('|') || startup_cmd.contains('$')
+        || startup_cmd.contains('`') || startup_cmd.contains('(') || startup_cmd.contains(')')
+        || startup_cmd.contains('{') || startup_cmd.contains('}') || startup_cmd.contains('<')
+        || startup_cmd.contains('>') || startup_cmd.contains('\n') || startup_cmd.contains('\r') {
+        set_status(ServerStatus::Error);
+        return Err((400, "Invalid characters in startup command".to_string()));
+    }
+
+    // Start the server directly (no screen dependency)
+    let _log_file = format!("{}/{}", dir, log_location);
+    let mut child = match tokio::process::Command::new("bash")
+        .arg("-c")
+        .arg(format!("cd {} && {}", dir, startup_cmd))
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            set_status(ServerStatus::Error);
+            return Err((500, safe_error(e)));
+        }
+    };
+
+    let pid = child.id().unwrap_or(0) as i32;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let _ = std::fs::write(&pid_file, pid.to_string());
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let started_at = chrono::DateTime::from_timestamp(now, 0)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string());
+
+    // ---- Phase 3: short write lock - publish the child handle ----
+    {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(config) = servers.get_mut(server_id) {
+            config.pid = Some(pid);
+            config.child = Some(child);
+            config.status = ServerStatus::Running;
+            config.started_timestamp = Some(now);
+            config.started_at = started_at;
+        }
+    }
+
+    // Spawn async task to read stdout into ring buffer (no lock held)
+    let server_id_clone = server_id.to_string();
+    let data_clone = data.clone();
+    if let Some(stdout) = stdout {
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let reader = BufReader::new(stdout);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut output = data_clone.server_output.write().await;
+                if let Some(buf) = output.get_mut(&server_id_clone) {
+                    buf.push_back(line);
+                    if buf.len() > 1000 { buf.pop_front(); }
+                }
+            }
+            // Process exited. Guard on the pid: after a restart this task belongs
+            // to the *old* process and must not clobber the new one's state.
+            let (mut child_opt, graceful, ignored_codes, crash_detection) = {
+                let mut servers = data_clone.servers.write().unwrap_or_else(|e| e.into_inner());
+                match servers.get_mut(&server_id_clone) {
+                    Some(cfg) if cfg.pid == Some(pid) => {
+                        let c = cfg.child.take();
+                        cfg.pid = None;
+                        (c, matches!(cfg.status, ServerStatus::Stopping | ServerStatus::Stopped),
+                         cfg.ignored_crash_codes.clone(), cfg.crash_detection)
+                    }
+                    _ => (None, true, String::new(), false),
+                }
+            };
+
+            // Reap so we can read the exit code.
+            let exit_code = match child_opt.as_mut() {
+                Some(ch) => ch.wait().await.ok().and_then(|s| s.code()),
+                None => None,
+            };
+
+            let ignored: Vec<i32> = ignored_codes
+                .split(',')
+                .filter_map(|s| s.trim().parse::<i32>().ok())
+                .collect();
+            let is_crash = !graceful && !ignored.contains(&exit_code.unwrap_or(i32::MIN));
+
+            {
+                let mut servers = data_clone.servers.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(cfg) = servers.get_mut(&server_id_clone) {
+                    if cfg.pid.is_none() {
+                        if is_crash && crash_detection {
+                            eprintln!("[crash] {} exited unexpectedly (code {:?})", server_id_clone, exit_code);
+                            cfg.status = ServerStatus::Error;
+                        } else {
+                            cfg.status = ServerStatus::Stopped;
+                        }
+                        cfg.child = None;
+                        cfg.started_at = None;
+                        cfg.started_timestamp = None;
+                    }
+                }
+            }
+        });
+    }
+    if let Some(stderr) = stderr {
+        let server_id_clone2 = server_id.to_string();
+        let data_clone2 = data.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let reader = BufReader::new(stderr);
+            let mut lines = reader.lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut output = data_clone2.server_output.write().await;
+                if let Some(buf) = output.get_mut(&server_id_clone2) {
+                    buf.push_back(format!("[stderr] {}", line));
+                    if buf.len() > 1000 { buf.pop_front(); }
+                }
+            }
+        });
+    }
+
+    Ok(pid)
+}
+
+async fn start_server(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+) -> HttpResponse {
+    let server_id = path.into_inner();
+    let username = "admin";
+    let user_perm = "admin";
+
+    if !check_server_permission(&data.servers, &server_id, username, user_perm) {
+        return HttpResponse::Forbidden()
+            .json(json!({"error": "Insufficient permissions to start this server"}));
+    }
+
+    match launch_server(&data, &server_id).await {
+        Ok(pid) => HttpResponse::Ok().json(json!({
+            "id": server_id,
+            "status": "running",
+            "pid": pid
+        })),
+        Err((status, msg)) => HttpResponse::build(actix_web::http::StatusCode::from_u16(status).unwrap())
+            .json(json!({"error": msg})),
+    }
+}
+
+async fn stop_server(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+) -> HttpResponse {
+    let server_id = path.into_inner();
+    let username = "admin";
+    let user_perm = "admin";
+
+    if !check_server_permission(&data.servers, &server_id, username, user_perm) {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions to stop this server"}));
+    }
+
+    // ---- short write lock: mark Stopping and take only the stdin handle ----
+    // The child stays in place so the stdout reader can reap it and read the
+    // exit code (used for crash detection).
+    let prepared = {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        match servers.get_mut(&server_id) {
+            Some(config) => {
+                config.status = ServerStatus::Stopping;
+                Some((
+                    config.child.as_mut().and_then(|ch| ch.stdin.take()),
+                    config.stop_command.clone(),
+                    config.directory.to_string_lossy().to_string(),
+                    config.shutdown_timeout,
+                    config.pid,
+                ))
+            }
+            None => None,
+        }
+    };
+
+    let Some((stdin_handle, stop_cmd, directory, shutdown_timeout, old_pid)) = prepared else {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    };
+
+    // ---- no lock held: talk to the process (awaits + subprocesses) ----
+    let dir = std::fs::canonicalize(&directory)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or(directory);
+
+    if stop_cmd.is_empty() || stop_cmd == "stop" {
+        if let Some(mut stdin) = stdin_handle {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(b"stop\n").await;
+            let _ = stdin.flush().await;
+            // hand the handle back for the next stop
+            let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(child) = servers.get_mut(&server_id).and_then(|c| c.child.as_mut()) {
+                if child.id().map(|p| p as i32) == old_pid {
+                    child.stdin = Some(stdin);
+                }
+            }
+        }
+        // Force-kill after the configured shutdown timeout if it is still alive.
+        let sid = server_id.clone();
+        let d = data.clone();
+        let wait_secs = if shutdown_timeout > 0 { shutdown_timeout as u64 } else { 10 };
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+            let mut srv = d.servers.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(cfg) = srv.get_mut(&sid) {
+                if let Some(old_pid) = old_pid {
+                    if cfg.pid == Some(old_pid) {
+                        eprintln!("[stop] {} did not exit within {}s, killing", sid, wait_secs);
+                        let _ = std::process::Command::new("kill")
+                            .arg("-9")
+                            .arg(old_pid.to_string())
+                            .output();
+                    }
+                }
+            }
+        });
+    } else {
+        // Run custom stop command
+        let _ = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!("cd {} && {}", dir, stop_cmd))
+            .output();
+    }
+
+    HttpResponse::Ok().json(json!({
+        "id": server_id,
+        "status": "stopping"
+    }))
+}
+
+async fn restart_server(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+) -> HttpResponse {
+    // Delegate rather than duplicating the stop/start locking logic: both
+    // handlers now take only short critical sections.
+    let server_id = path.into_inner();
+    let stopped = stop_server(data.clone(), web::Path::from(server_id.clone())).await;
+    if !stopped.status().is_success() {
+        return stopped;
+    }
+    start_server(data, web::Path::from(server_id)).await
+}
+
+// ============ Server Detail Page ============
+// ============ System Stats ============
+
+async fn get_system_stats(_data: web::Data<AppState>) -> impl Responder {
+    // Read CPU info from /proc/stat
+    let cpu_line = std::fs::read_to_string("/proc/stat").ok()
+        .and_then(|s| s.lines().next().map(|l| l.to_string()))
+        .unwrap_or_default();
+    let cpu_parts: Vec<u64> = cpu_line.split_whitespace().skip(1).filter_map(|s| s.parse().ok()).collect();
+    let total: u64 = cpu_parts.iter().sum();
+    let idle = cpu_parts.get(3).copied().unwrap_or(0) + cpu_parts.get(4).copied().unwrap_or(0);
+    let cpu_usage = if total > 0 { (total - idle) as f64 / total as f64 * 100.0 } else { 0.0 };
+
+    // Read RAM from /proc/meminfo
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mut mem_total: u64 = 0;
+    let mut mem_available: u64 = 0;
+    for line in meminfo.lines() {
+        if line.starts_with("MemTotal:") {
+            mem_total = line.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        } else if line.starts_with("MemAvailable:") {
+            mem_available = line.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        }
+    }
+    let mem_used = mem_total.saturating_sub(mem_available);
+    let mem_percent = if mem_total > 0 { mem_used as f64 / mem_total as f64 * 100.0 } else { 0.0 };
+    let mem_total_gb = mem_total as f64 / 1024.0 / 1024.0;
+    let mem_used_gb = mem_used as f64 / 1024.0 / 1024.0;
+
+    // Read disk usage via statvfs
+    let (disk_total, disk_free) = unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        let croot = std::ffi::CString::new("/").unwrap();
+        if libc::statvfs(croot.as_ptr(), &mut stat) == 0 {
+            let total = stat.f_blocks * stat.f_frsize;
+            let free = stat.f_bavail * stat.f_frsize;
+            (total, free)
+        } else {
+            (0, 0)
+        }
+    };
+    let disk_used = disk_total.saturating_sub(disk_free);
+    let disk_percent = if disk_total > 0 { disk_used as f64 / disk_total as f64 * 100.0 } else { 0.0 };
+    let disk_total_gb = disk_total as f64 / 1024.0 / 1024.0 / 1024.0;
+    let disk_used_gb = disk_used as f64 / 1024.0 / 1024.0 / 1024.0;
+
+    // CPU core count
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+
+    // Load average
+    let loadavg = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let load1: f64 = loadavg.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+
+    HttpResponse::Ok().json(json!({
+        "cpu_percent": cpu_usage,
+        "cpu_cores": cores,
+        "load_avg": load1,
+        "memory_total_gb": (mem_total_gb * 100.0).round() / 100.0,
+        "memory_used_gb": (mem_used_gb * 100.0).round() / 100.0,
+        "memory_percent": (mem_percent * 10.0).round() / 10.0,
+        "disk_total_gb": (disk_total_gb * 10.0).round() / 10.0,
+        "disk_used_gb": (disk_used_gb * 10.0).round() / 10.0,
+        "disk_percent": (disk_percent * 10.0).round() / 10.0,
+    }))
+}
+
+// ============ Route Configuration ============
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    let port: u16 = std::env::var("PORT")
+        .unwrap_or_else(|_| "8081".to_string())
+        .parse()
+        .unwrap_or(8081);
+    println!("Starting Minecraft Server Manager in Rust...");
+    println!("Access at: http://0.0.0.0:{}", port);
+
+    let servers_data = std::sync::RwLock::new(HashMap::new());
+    {
+        let mut servers = servers_data.write().unwrap_or_else(|e| e.into_inner());
+        let path = "./servers/servers.json";
+        if std::path::Path::new(path).exists() {
+            if let Ok(data) = std::fs::read_to_string(path) {
+                if let Ok(list) = serde_json::from_str::<Vec<ServerConfig>>(&data) {
+                    for s in list {
+                        servers.insert(s.id.clone(), s);
+                    }
+                    println!("Loaded {} servers from disk", servers.len());
+                }
+            }
+        }
+        // A manager restart means no server process survived: any server still
+        // marked Running/Starting/Stopping in the saved file is stale.
+        let mut stale = 0;
+        for s in servers.values_mut() {
+            if matches!(s.status, ServerStatus::Running | ServerStatus::Starting | ServerStatus::Stopping) {
+                s.status = ServerStatus::Stopped;
+                s.child = None;
+                s.pid = None;
+                s.started_at = None;
+                s.started_timestamp = None;
+                stale += 1;
+            }
+        }
+        if stale > 0 {
+            let _ = save_servers_to_disk(&servers);
+            println!("[boot] cleared {} stale server status(es)", stale);
+        }
+    }
+
+    // Pre-populate default admin user
+    let mut users_map = HashMap::new();
+    users_map.insert("admin".to_string(), User {
+        id: "admin".to_string(),
+        username: "admin".to_string(),
+        password_hash: hash_password("AI-shit"),
+        permission_level: "admin".to_string(),
+        display_name: None,
+    });
+    // Load API key from env or file
+    let api_key = std::env::var("CURSEFORGE_API_KEY")
+        .unwrap_or_else(|_| std::fs::read_to_string("./servers/api_key.txt").unwrap_or_default().trim().to_string());
+
+    let state = web::Data::new(AppState {
+        servers: servers_data,
+        users: Mutex::new(users_map),
+        cf_api_key: Mutex::new(api_key),
+        cpu_cache: Mutex::new(HashMap::new()),
+        creation_progress: std::sync::Mutex::new(HashMap::new()),
+        server_output: tokio::sync::RwLock::new(HashMap::new()),
+        export_jobs: std::sync::Mutex::new(HashMap::new()),
+        sessions: Mutex::new(HashMap::new()),
+    });
+
+    // Daily log prune for servers with remove_old_logs set
+    {
+        let log_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+                let targets: Vec<(std::path::PathBuf, i32)> = {
+                    let servers = log_state.servers.read().unwrap_or_else(|e| e.into_inner());
+                    servers
+                        .values()
+                        .filter(|s| s.remove_old_logs > 0)
+                        .map(|s| (s.directory.join("logs"), s.remove_old_logs))
+                        .collect()
+                };
+                for (dir, days) in targets {
+                    prune_old_logs(&dir, days);
+                }
+            }
+        });
+    }
+
+    // Crash recovery: restart servers that crash while crash detection is on.
+    {
+        let crash_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let errored: Vec<String> = {
+                    let servers = crash_state.servers.read().unwrap_or_else(|e| e.into_inner());
+                    servers
+                        .iter()
+                        .filter(|(_, s)| s.status == ServerStatus::Error && s.crash_detection)
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                };
+                for id in errored {
+                    match launch_server(&crash_state, &id).await {
+                        Ok(p) => eprintln!("[crash] restarted {} (pid {})", id, p),
+                        Err((_, m)) => eprintln!("[crash] {} restart failed: {}", id, m),
+                    }
+                }
+            }
+        });
+    }
+
+    // Boot auto-start: launch servers marked "Auto Start", staggered by
+    // their autostart_delay so they do not all hit disk at once.
+    {
+        let boot_state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let targets: Vec<(String, i32)> = {
+                let servers = boot_state.servers.read().unwrap_or_else(|e| e.into_inner());
+                servers
+                    .iter()
+                    .filter(|(_, s)| s.auto_start && s.status != ServerStatus::Running)
+                    .map(|(id, s)| (id.clone(), s.autostart_delay))
+                    .collect()
+            };
+            if targets.is_empty() {
+                return;
+            }
+            eprintln!("[autostart] launching {} server(s)", targets.len());
+            for (id, delay) in targets {
+                match launch_server(&boot_state, &id).await {
+                    Ok(pid) => eprintln!("[autostart] {} started (pid {})", id, pid),
+                    Err((_, msg)) => eprintln!("[autostart] {} failed: {}", id, msg),
+                }
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(delay as u64)).await;
+                }
+            }
+        });
+    }
+
+    // Hourly sweep of expired sessions
+    {
+        let sweep_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                sweep_expired_sessions(&sweep_state);
+            }
+        });
+    }
+
+    // Manager auto-update-check background task (60s tick; honours the configured interval)
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let cfg = load_manager_config();
+            if !cfg.auto_check {
+                continue;
+            }
+            let interval = match cfg.update_check_interval_minutes {
+                Some(m) if m > 0 => m,
+                _ => continue,
+            };
+            let due = minutes_since_last_check(&cfg).map(|m| m >= interval as i64).unwrap_or(true);
+            if !due {
+                continue;
+            }
+            if manager_update_url().is_none() {
+                continue;
+            }
+            if let Ok((latest, dl)) = fetch_manager_manifest() {
+                let newer = is_newer(&latest, MANAGER_VERSION);
+                let mut updated = load_manager_config();
+                updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
+                updated.last_known_latest = Some(latest.clone());
+                save_manager_config(&updated);
+                if newer && updated.auto_install {
+                    if let Some(url) = dl {
+                        match download_and_install_manager(&url, &latest) {
+                            Ok(msg) => eprintln!("[manager] auto-update: {}", msg),
+                            Err(e) => eprintln!("[manager] auto-update FAILED: {}", e),
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Auto-backup background task
+    let auto_backup_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+            let servers = auto_backup_state.servers.read().unwrap_or_else(|e| e.into_inner());
+            let now = chrono::Utc::now();
+            let mut to_backup = Vec::new();
+            for (id, s) in servers.iter() {
+                // Only backup running servers
+                if s.status != ServerStatus::Running {
+                    continue;
+                }
+                if let Some(interval) = s.backup_interval_minutes {
+                    if interval == 0 { continue; }
+                    let should_backup = match &s.last_backup {
+                        Some(last) => {
+                            if let Ok(last_dt) = chrono::DateTime::parse_from_rfc3339(last) {
+                                let elapsed = now.signed_duration_since(last_dt.with_timezone(&chrono::Utc));
+                                elapsed.num_minutes() >= interval as i64
+                            } else {
+                                true
+                            }
+                        }
+                        None => true,
+                    };
+                    if should_backup {
+                        to_backup.push((id.clone(), s.directory.clone(), s.backup_retention_count.unwrap_or(5)));
+                    }
+                }
+            }
+            drop(servers);
+
+            for (id, dir, retention) in to_backup {
+                let backup_dir = dir.join("backups");
+                let _ = std::fs::create_dir_all(&backup_dir);
+                let backup_name = format!("backup_{}.zip", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+                let backup_path = backup_dir.join(&backup_name);
+
+                // Create zip backup
+                let result = (|| -> Result<(), String> {
+                    let file = std::fs::File::create(&backup_path).map_err(|e| e.to_string())?;
+                    let mut zip = zip::ZipWriter::new(file);
+                    let options = zip::write::FileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated);
+
+                    fn walk_dir(zip: &mut zip::ZipWriter<std::fs::File>, base: &std::path::Path, current: &std::path::Path, options: zip::write::FileOptions) -> Result<(), String> {
+                        for entry in std::fs::read_dir(current).map_err(|e| e.to_string())? {
+                            let entry = entry.map_err(|e| e.to_string())?;
+                            let path = entry.path();
+                            let relative = path.strip_prefix(base).map_err(|e| e.to_string())?;
+                            let name = relative.to_string_lossy().replace('\\', "/");
+
+                            if path.is_dir() {
+                                if name == "backups" || name.starts_with("backups/") {
+                                    continue;
+                                }
+                                let _ = zip.add_directory(format!("{}/", name), options);
+                                let _ = walk_dir(zip, base, &path, options);
+                            } else {
+                                if name.starts_with("backups/") {
+                                    continue;
+                                }
+                                if zip.start_file(&name, options).is_ok() {
+                                    if let Ok(mut f) = std::fs::File::open(&path) {
+                                        let _ = std::io::copy(&mut f, zip);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    }
+
+                                        // Only backup the world directory, not jar/logs/configs
+                    let world_dir = dir.join("world");
+                    if world_dir.exists() && world_dir.is_dir() {
+                        walk_dir(&mut zip, &world_dir, &world_dir, options)?;
+                    } else {
+                        let _ = zip.add_directory("world/", options);
+                    }
+                    zip.finish().map_err(|e| e.to_string())?;
+                    Ok(())
+                })();
+
+                if result.is_ok() {
+                    // Update last_backup
+                    let mut servers = auto_backup_state.servers.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(s) = servers.get_mut(&id) {
+                        s.last_backup = Some(chrono::Utc::now().to_rfc3339());
+                    }
+                    let _ = save_servers_to_disk(&servers);
+
+                    // Enforce retention
+                    let mut backups: Vec<_> = std::fs::read_dir(&backup_dir)
+                        .ok()
+                        .map(|entries| {
+                            entries.flatten()
+                                .filter(|e| e.path().extension().map(|ext| ext == "zip").unwrap_or(false))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    backups.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+                    if backups.len() > retention as usize {
+                        let to_delete = backups.len() - retention as usize;
+                        for entry in backups.iter().take(to_delete) {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                    println!("[AUTO-BACKUP] Created backup for server {} : {}", id, backup_name);
+                } else {
+                    eprintln!("[AUTO-BACKUP] Failed to create backup for server {}: {:?}", id, result.err());
+                }
+            }
+        }
+    });
+
+    HttpServer::new(move || {
+        App::new()
+            .app_data(state.clone())
+            .app_data(
+                web::JsonConfig::default()
+                    .limit(1024 * 1024)
+                    .error_handler(|err, _req| {
+                        actix_web::error::InternalError::from_response(
+                            err,
+                            HttpResponse::PayloadTooLarge()
+                                .json(json!({"error": "Request body too large (max 1 MB)"})),
+                        )
+                        .into()
+                    }),
+            )
+            .wrap(Cors::permissive())
+            .wrap(from_fn(auth_middleware))
+            .route("/", web::get().to(index))
+            .route("/login", web::post().to(login_user))
+            .route("/dashboard", web::get().to(|| async {
+                HttpResponse::Ok().content_type("text/html").body(HTML_DASHBOARD.replace("__COMMON_JS__", COMMON_JS))
+            }))
+            .route("/server/{id}", web::get().to(server_detail_page))
+            .route("/servers", web::get().to(list_servers))
+            .route("/servers", web::post().to(create_server))
+            .route("/servers/batch-delete", web::post().to(batch_delete_servers))
+            .route("/servers/export", web::post().to(create_export_job))
+            .route("/servers/export/{job_id}", web::get().to(get_export_status))
+            .route("/servers/export/{job_id}/download", web::get().to(download_export))
+            .route("/servers/import", web::post().to(import_server))
+            .route("/servers/{id}", web::get().to(get_server))
+            .route("/servers/{id}", web::delete().to(delete_server))
+            .route("/servers/{id}/start", web::post().to(start_server))
+            .route("/servers/{id}/stop", web::post().to(stop_server))
+            .route("/servers/{id}/restart", web::post().to(restart_server))
+            .route("/servers/{id}/stats", web::get().to(get_server_stats))
+            .route("/servers/{id}/players", web::get().to(get_players))
+            .route("/servers/{id}/players", web::post().to(modify_players))
+            .route("/servers/{id}/cmd", web::post().to(send_server_command))
+            .route("/servers/{id}/console", web::get().to(get_console_output))
+            .route("/ws/terminal/{id}", web::get().to(ws_terminal))
+            .route("/servers/{id}/update", web::post().to(update_server))
+            .route("/servers/{id}/update/check", web::get().to(check_modpack_update))
+            .route("/servers/{id}/creation-progress", web::get().to(get_creation_progress))
+            .route("/servers/{id}/update/perform", web::post().to(perform_modpack_update))
+            .route("/servers/{id}/update/versions", web::get().to(list_modpack_versions))
+            .route("/servers/{id}/update/install/{file_id}", web::post().to(install_modpack_version))
+            .route("/servers/{id}/update/config", web::get().to(get_update_config))
+            .route("/servers/{id}/update/config", web::post().to(set_update_config))
+            .route("/servers/{id}/config", web::post().to(update_server_config))
+            .route("/servers/{id}/logs", web::get().to(get_server_logs))
+            .route("/servers/{id}/logs/list", web::get().to(list_server_logs))
+            .route("/servers/{id}/logs/config", web::get().to(get_logs_config))
+            .route("/servers/{id}/logs/config", web::post().to(set_logs_config))
+            // Server config
+            .route("/servers/{id}/config/props", web::get().to(get_server_config))
+            .route("/servers/{id}/config/props", web::post().to(save_server_config))
+            .route("/servers/{id}/files", web::get().to(list_server_files))
+            .route("/servers/{id}/schedule", web::get().to(get_server_schedule))
+            // File management
+            .route("/servers/{id}/file/{path:.*}", web::get().to(get_server_file))
+            .route("/servers/{id}/file/{path:.*}", web::post().to(write_server_file))
+            .route("/servers/{id}/file/{path:.*}", web::delete().to(delete_server_file))
+            // Backup management
+            .route("/servers/{id}/backup", web::post().to(create_backup))
+            .route("/servers/{id}/backups", web::get().to(list_backups))
+            .route("/servers/{id}/restore/{name:.*}", web::post().to(restore_backup))
+            .route("/servers/{id}/backup/{name:.*}", web::delete().to(delete_backup))
+            .route("/servers/{id}/backup/config", web::get().to(get_backup_config))
+            .route("/servers/{id}/backup/config", web::post().to(set_backup_config))
+            // File upload/download
+            .route("/servers/{id}/download/{path:.*}", web::get().to(download_file))
+            .route("/servers/{id}/upload", web::post().to(upload_file))
+            .route("/servers/{id}/extract-zip", web::post().to(extract_zip))
+            .route("/servers/{id}/mkdir", web::post().to(create_directory))
+            // Discord integration
+            .route("/servers/{id}/discord", web::get().to(get_discord_config))
+            .route("/servers/{id}/discord", web::post().to(set_discord_config))
+            .route("/servers/{id}/discord/test", web::post().to(test_discord_webhook))
+            .route("/settings", web::get().to(get_settings))
+            .route("/settings/api-key", web::post().to(set_api_key))
+            .route("/settings/password", web::post().to(change_password))
+            .route("/logout", web::post().to(logout_user))
+            .route("/settings/profile", web::get().to(get_profile))
+            .route("/settings/profile", web::post().to(set_profile))
+            .route("/settings/profile/password", web::post().to(set_own_password))
+            .route("/settings/profile/avatar", web::post().to(upload_avatar))
+            .route("/avatars/{username}", web::get().to(get_avatar))
+            .route("/settings/manager", web::get().to(get_manager_status))
+            .route("/settings/manager/config", web::post().to(save_manager_config_handler))
+            .route("/settings/manager/check", web::post().to(check_manager_update))
+            .route("/settings/manager/update", web::post().to(install_manager_update))
+            .route("/settings/users", web::get().to(list_users))
+            .route("/settings/users", web::post().to(create_user))
+            .route("/settings/users/{username}/password", web::post().to(set_user_password))
+            .route("/settings/users/{username}/role", web::post().to(set_user_role))
+            .route("/settings/users/{username}", web::delete().to(delete_user))
+            .route("/system/stats", web::get().to(get_system_stats))
+            .route("/health", web::get().to(|| async {
+                HttpResponse::Ok().json(json!({"status": "ok"}))
+            }))
+    })
+    .bind(("0.0.0.0", port))?
+    .run()
+    .await
+}
+
+
+// ============ Authentication / Authorisation ============
+
+fn bearer_token(headers: &actix_web::http::header::HeaderMap) -> Option<String> {
+    headers
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.to_string())
+}
+
+fn current_user(req: &HttpRequest) -> Option<(String, String)> {
+    let token = bearer_token(req.headers())
+        .or_else(|| req.cookie("mc_session").map(|ck| ck.value().to_string()))?;
+    let state = req.app_data::<web::Data<AppState>>()?;
+    let sessions = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let s = sessions.get(&token)?;
+    Some((s.username.clone(), s.permission_level.clone()))
+}
+
+/// Server-side session lifetime. Matches the 7-day `mc_session` cookie.
+const SESSION_TTL_HOURS: i64 = 24 * 7;
+
+fn session_age_ok(created_at: &str) -> bool {
+    match chrono::DateTime::parse_from_rfc3339(created_at) {
+        Ok(t) => {
+            let age = chrono::Utc::now() - t.with_timezone(&chrono::Utc);
+            age.num_hours() < SESSION_TTL_HOURS
+        }
+        // unparseable timestamps are treated as expired
+        Err(_) => false,
+    }
+}
+
+fn session_is_valid(state: &AppState, token: &str) -> bool {
+    let sessions = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    sessions
+        .get(token)
+        .map(|s| session_age_ok(&s.created_at))
+        .unwrap_or(false)
+}
+
+/// Drop expired sessions so the map does not grow without bound.
+fn sweep_expired_sessions(state: &AppState) {
+    let mut sessions = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let before = sessions.len();
+    sessions.retain(|_, s| session_age_ok(&s.created_at));
+    let removed = before - sessions.len();
+    if removed > 0 {
+        eprintln!("[sessions] expired {} session(s), {} remaining", removed, sessions.len());
+    }
+}
+
+/// Log the real error server-side; hand the client a message that does not
+/// leak filesystem paths or internal detail.
+fn safe_error(e: impl std::fmt::Display) -> String {
+    eprintln!("[error] {}", e);
+    "Request failed".to_string()
+}
+
+fn is_admin(req: &HttpRequest) -> bool {
+    matches!(current_user(req), Some((_, ref role)) if role == "admin")
+}
+
+fn require_role(req: &HttpRequest, min: &str) -> Option<(String, String)> {
+    let (username, role) = current_user(req)?;
+    let ok = match min {
+        "user" => role == "user" || role == "admin",
+        "admin" => role == "admin",
+        _ => true,
+    };
+    if ok { Some((username, role)) } else { None }
+}
+
+async fn auth_middleware<B>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<BoxBody>, Error>
+where
+    B: actix_web::body::MessageBody + 'static,
+{
+    let path = req.path().to_string();
+    // Page shells are public: they carry no data (all data comes from the API,
+    // which stays protected). Serving them publicly also makes a redirect loop
+    // impossible - a browser page load cannot send an Authorization header.
+    let public = path == "/"
+        || path == "/login"
+        || path == "/health"
+        || path == "/dashboard"
+        || path.starts_with("/avatars/")
+        || path.starts_with("/server/");
+    let ok = if public {
+        true
+    } else {
+        let token = bearer_token(req.headers())
+            .or_else(|| req.cookie("mc_session").map(|ck| ck.value().to_string()));
+        match token {
+            Some(t) => req
+                .app_data::<web::Data<AppState>>()
+                .map(|st| session_is_valid(st, &t))
+                .unwrap_or(false),
+            None => false,
+        }
+    };
+    if ok {
+        Ok(next.call(req).await?.map_into_boxed_body())
+    } else {
+        // A page navigation (browser address bar / reload) should land on the
+        // login page; only XHR/fetch calls get the JSON 401.
+        let wants_html = req
+            .headers()
+            .get("Accept")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("text/html"))
+            .unwrap_or(false);
+        if wants_html {
+            Ok(req.into_response(
+                HttpResponse::Found()
+                    .append_header(("Location", "/"))
+                    .finish(),
+            ))
+        } else {
+            Ok(req.into_response(
+                HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+            ))
+        }
+    }
+}
+
+async fn logout_user(req: HttpRequest) -> impl Responder {
+    let token = bearer_token(req.headers())
+        .or_else(|| req.cookie("mc_session").map(|ck| ck.value().to_string()));
+    if let Some(t) = token {
+        if let Some(st) = req.app_data::<web::Data<AppState>>() {
+            st.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&t);
+        }
+    }
+    HttpResponse::Ok()
+        .cookie(actix_web::cookie::Cookie::build("mc_session", "").path("/").finish())
+        .json(json!({"success": true}))
+}
+
+// ============ Profile (self) ============
+
+async fn get_profile(req: HttpRequest) -> impl Responder {
+    let (username, role) = match current_user(&req) {
+        Some(u) => u,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+    };
+    let display_name = req
+        .app_data::<web::Data<AppState>>()
+        .and_then(|st| st.users.lock().unwrap_or_else(|e| e.into_inner()).get(&username).and_then(|u| u.display_name.clone()))
+        .unwrap_or_default();
+    HttpResponse::Ok().json(json!({
+        "username": username,
+        "permission_level": role,
+        "display_name": display_name,
+        "avatar_url": format!("/avatars/{}", username),
+    }))
+}
+
+async fn set_profile(req: HttpRequest, body: web::Json<serde_json::Value>) -> impl Responder {
+    let (username, _) = match current_user(&req) {
+        Some(u) => u,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+    };
+    let display = body.get("display_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+    match users.get_mut(&username) {
+        Some(u) => {
+            u.display_name = if display.is_empty() { None } else { Some(display.clone()) };
+            HttpResponse::Ok().json(json!({"success": true, "display_name": display}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
+    }
+}
+
+async fn set_own_password(req: HttpRequest, body: web::Json<serde_json::Value>) -> impl Responder {
+    let (username, _) = match current_user(&req) {
+        Some(u) => u,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+    };
+    let old = body.get("old_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let new = body.get("new_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if new.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
+    }
+    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+    match users.get_mut(&username) {
+        Some(u) => {
+            if !verify_password(&old, &u.password_hash) {
+                return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
+            }
+            u.password_hash = hash_password(&new);
+            drop(users);
+            state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
+            HttpResponse::Ok().json(json!({"success": true, "message": "Password changed"}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
+    }
+}
+
+const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
+
+async fn upload_avatar(req: HttpRequest, mut payload: actix_multipart::Multipart) -> impl Responder {
+    use futures_util::StreamExt;
+    let (username, _) = match current_user(&req) {
+        Some(u) => u,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+    };
+    let mut picked: Option<(String, Vec<u8>)> = None;
+    while let Some(item) = payload.next().await {
+        let mut field = match item {
+            Ok(f) => f,
+            Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
+        };
+        let cd = field.content_disposition().clone();
+        let ct = field.content_type().map(|c| c.essence_str().to_string()).unwrap_or_default();
+        let mut buf = Vec::new();
+        let mut total: usize = 0;
+        while let Some(chunk) = field.next().await {
+            if let Ok(b) = chunk {
+                total += b.len();
+                // Abort as soon as the limit is passed rather than buffering the
+                // whole body first.
+                if total > MAX_AVATAR_BYTES {
+                    return HttpResponse::BadRequest()
+                        .json(json!({"error": "Image too large (max 5 MB)"}));
+                }
+                buf.extend_from_slice(&b);
+            }
+        }
+        if cd.get_name() == Some("avatar") && !buf.is_empty() {
+            let ext = if ct.contains("jpeg") || ct.contains("jpg") {
+                "jpg"
+            } else if ct.contains("webp") {
+                "webp"
+            } else {
+                "png"
+            };
+            picked = Some((ext.to_string(), buf));
+        }
+    }
+    let (ext, buf) = match picked {
+        Some(v) => v,
+        None => return HttpResponse::BadRequest().json(json!({"error": "No image provided"})),
+    };
+    if buf.len() > MAX_AVATAR_BYTES {
+        return HttpResponse::BadRequest().json(json!({"error": "Image too large (max 5 MB)"}));
+    }
+    let dir = std::path::Path::new("./uploads/avatars");
+    let _ = std::fs::create_dir_all(dir);
+    for e in ["png", "jpg", "jpeg", "webp"] {
+        let _ = std::fs::remove_file(dir.join(format!("{}.{}", username, e)));
+    }
+    match std::fs::write(dir.join(format!("{}.{}", username, ext)), &buf) {
+        Ok(_) => HttpResponse::Ok().json(json!({
+            "success": true,
+            "avatar_url": format!("/avatars/{}?v={}", username, chrono::Utc::now().timestamp())
+        })),
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+    }
+}
+
+async fn get_avatar(path: web::Path<String>) -> impl Responder {
+    let username = path.into_inner();
+    if username.contains('/') || username.contains("..") || username.contains('\\') {
+        return HttpResponse::NotFound().finish();
+    }
+    for ext in ["png", "jpg", "jpeg", "webp"] {
+        let p = format!("./uploads/avatars/{}.{}", username, ext);
+        if let Ok(bytes) = std::fs::read(&p) {
+            let ct = match ext {
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                _ => "image/png",
+            };
+            return HttpResponse::Ok().content_type(ct).body(bytes);
+        }
+    }
+    HttpResponse::NotFound().finish()
+}
+
+// ============ User management (admin) ============
+
+async fn list_users(req: HttpRequest) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let users = req.app_data::<web::Data<AppState>>().unwrap().users.lock().unwrap_or_else(|e| e.into_inner());
+    let list: Vec<serde_json::Value> = users
+        .values()
+        .map(|u| json!({
+            "username": u.username,
+            "permission_level": u.permission_level,
+            "display_name": u.display_name,
+        }))
+        .collect();
+    HttpResponse::Ok().json(json!({"users": list}))
+}
+
+async fn create_user(req: HttpRequest, body: web::Json<serde_json::Value>) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let username = body.get("username").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let perm = body.get("permission_level").and_then(|v| v.as_str()).unwrap_or("viewer").to_string();
+    if username.is_empty() || password.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "Username and password are required"}));
+    }
+    if !["admin", "user", "viewer"].contains(&perm.as_str()) {
+        return HttpResponse::BadRequest().json(json!({"error": "Invalid role"}));
+    }
+    let mut users = req.app_data::<web::Data<AppState>>().unwrap().users.lock().unwrap_or_else(|e| e.into_inner());
+    if users.contains_key(&username) {
+        return HttpResponse::Conflict().json(json!({"error": "User already exists"}));
+    }
+    users.insert(
+        username.clone(),
+        User {
+            id: Uuid::new_v4().to_string(),
+            username: username.clone(),
+            password_hash: hash_password(&password),
+            permission_level: perm.clone(),
+            display_name: None,
+        },
+    );
+    HttpResponse::Ok().json(json!({"success": true, "username": username, "permission_level": perm}))
+}
+
+async fn set_user_password(req: HttpRequest, path: web::Path<String>, body: web::Json<serde_json::Value>) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let username = path.into_inner();
+    let new = body.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if new.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
+    }
+    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+    match users.get_mut(&username) {
+        Some(u) => {
+            u.password_hash = hash_password(&new);
+            drop(users);
+            state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
+            HttpResponse::Ok().json(json!({"success": true}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
+    }
+}
+
+async fn set_user_role(req: HttpRequest, path: web::Path<String>, body: web::Json<serde_json::Value>) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let username = path.into_inner();
+    let perm = body.get("permission_level").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if !["admin", "user", "viewer"].contains(&perm.as_str()) {
+        return HttpResponse::BadRequest().json(json!({"error": "Invalid role"}));
+    }
+    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+    match users.get_mut(&username) {
+        Some(u) => {
+            u.permission_level = perm.clone();
+            drop(users);
+            state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
+            HttpResponse::Ok().json(json!({"success": true, "permission_level": perm}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
+    }
+}
+
+async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responder {
+    let (actor, _) = match current_user(&req) {
+        Some(u) => u,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+    };
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let username = path.into_inner();
+    if username == actor {
+        return HttpResponse::BadRequest().json(json!({"error": "You cannot delete your own account"}));
+    }
+    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+    if users.remove(&username).is_some() {
+        drop(users);
+        state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
+        HttpResponse::Ok().json(json!({"success": true}))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "User not found"}))
+    }
+}
+
+
+// ============ Manager self-update ============
+
+/// Bump this on every release. Must match the zip file name (e.g. "81.0.zip").
+const MANAGER_VERSION: &str = "80.0";
+
+fn manager_update_url() -> Option<String> {
+    if let Ok(u) = std::env::var("MC_MANAGER_UPDATE_URL") {
+        let t = u.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    // Fallback: a plain text file next to the binary containing just the URL.
+    if let Ok(s) = std::fs::read_to_string("./manager_update_url") {
+        let t = s.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// "81.0" -> [81, 0]; ignores any suffix like "-beta".
+fn version_tuple(v: &str) -> Vec<u64> {
+    v.split(['.', '-', '_'])
+        .map(|part| {
+            part.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+        })
+        .map(|s| s.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+fn is_newer(candidate: &str, current: &str) -> bool {
+    let a = version_tuple(candidate);
+    let b = version_tuple(current);
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+fn fetch_manager_manifest() -> Result<(String, Option<String>), String> {
+    let url = manager_update_url().ok_or_else(|| {
+        "No update source configured. Set MC_MANAGER_UPDATE_URL (or drop a manager_update_url file next to the binary) to a JSON file like {\"version\":\"81.0\",\"url\":\"https://host/81.0.zip\"}".to_string()
+    })?;
+    let body = ureq::get(&url)
+        .timeout(std::time::Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("Could not reach update source: {}", e))?
+        .into_string()
+        .map_err(|e| format!("Could not read update source: {}", e))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Update source is not valid JSON: {}", e))?;
+    let version = json
+        .get("version")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Update source has no \"version\" field".to_string())?
+        .to_string();
+    let dl = json
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    Ok((version, dl))
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct ManagerConfig {
+    auto_start: bool,
+    auto_check: bool,
+    update_check_interval_minutes: Option<u64>,
+    auto_install: bool,
+    last_check_at: Option<String>,
+    last_known_latest: Option<String>,
+}
+
+impl Default for ManagerConfig {
+    fn default() -> Self {
+        ManagerConfig {
+            auto_start: true,
+            auto_check: false,
+            update_check_interval_minutes: None,
+            auto_install: false,
+            last_check_at: None,
+            last_known_latest: None,
+        }
+    }
+}
+
+static MANAGER_CONFIG: Mutex<Option<ManagerConfig>> = Mutex::new(None);
+const MANAGER_CONFIG_PATH: &str = "./manager_settings.json";
+
+fn load_manager_config() -> ManagerConfig {
+    if let Ok(mut guard) = MANAGER_CONFIG.lock() {
+        if guard.is_none() {
+            let loaded = std::fs::read_to_string(MANAGER_CONFIG_PATH)
+                .ok()
+                .and_then(|s| serde_json::from_str::<ManagerConfig>(&s).ok())
+                .unwrap_or_default();
+            *guard = Some(loaded);
+        }
+        return guard.clone().unwrap_or_default();
+    }
+    std::fs::read_to_string(MANAGER_CONFIG_PATH)
+        .ok()
+        .and_then(|s| serde_json::from_str::<ManagerConfig>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_manager_config(cfg: &ManagerConfig) {
+    if let Ok(mut guard) = MANAGER_CONFIG.lock() {
+        *guard = Some(cfg.clone());
+    }
+    if let Ok(s) = serde_json::to_string_pretty(cfg) {
+        let _ = std::fs::write(MANAGER_CONFIG_PATH, s);
+    }
+}
+
+/// Enable/disable the systemd unit so the manager starts on boot.
+/// Run systemctl. The service runs unprivileged, so try `sudo -n` first (the
+/// installer drops in a narrow NOPASSWD sudoers rule) and fall back to a direct
+/// invocation. Returns (success, output).
+fn systemctl_cmd(args: &[&str]) -> (bool, String) {
+    let build = |program: &str, extra: &[&str]| -> Vec<String> {
+        let mut v = vec![program.to_string()];
+        v.extend(extra.iter().map(|s| s.to_string()));
+        if program != "systemctl" {
+            v.push("systemctl".to_string());
+        }
+        v.extend(args.iter().map(|s| s.to_string()));
+        v
+    };
+    let needs_auth = |text: &str| {
+        let t = text.to_lowercase();
+        t.contains("authentication") || t.contains("a password is required")
+    };
+    for argv in [build("sudo", &["-n"]), build("systemctl", &[])] {
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        let Ok(out) = cmd.output() else { continue };
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        let text = text.trim().to_string();
+        if out.status.success() {
+            return (true, text);
+        }
+        // sudo failing on credentials should not stop us trying a direct call
+        if !needs_auth(&text) {
+            return (false, text);
+        }
+    }
+    (false, "systemctl unavailable".to_string())
+}
+
+/// Enable/disable the systemd unit so the manager starts on boot.
+fn apply_auto_start(enabled: bool) -> (bool, String) {
+    let action = if enabled { "enable" } else { "disable" };
+    systemctl_cmd(&[action, "mc-web-manager"])
+}
+
+fn minutes_since_last_check(cfg: &ManagerConfig) -> Option<i64> {
+    let s = cfg.last_check_at.as_ref()?;
+    let t = chrono::DateTime::parse_from_rfc3339(s).ok()?;
+    Some((chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes())
+}
+
+fn manager_status_json() -> serde_json::Value {
+    let cfg = load_manager_config();
+    let source = manager_update_url();
+    // Ask systemd what is actually enabled - the stored preference alone does
+    // not tell the user whether the unit really starts on boot.
+    let (systemctl_ok, systemctl_state) = systemctl_cmd(&["is-enabled", "mc-web-manager"]);
+    let mut out = json!({
+        "current_version": MANAGER_VERSION,
+        "auto_start": cfg.auto_start,
+        "auto_start_effective": systemctl_ok && systemctl_state.trim() == "enabled",
+        "auto_start_state": systemctl_state,
+        "auto_check": cfg.auto_check,
+        "update_check_interval_minutes": cfg.update_check_interval_minutes,
+        "auto_install": cfg.auto_install,
+        "last_check_at": cfg.last_check_at,
+        "latest_version": cfg.last_known_latest,
+        "update_available": false,
+        "download_url": serde_json::Value::Null,
+        "source_configured": source.is_some(),
+    });
+    match fetch_manager_manifest() {
+        Ok((latest, dl)) => {
+            let newer = is_newer(&latest, MANAGER_VERSION);
+            out["latest_version"] = json!(latest);
+            out["update_available"] = json!(newer);
+            out["download_url"] = json!(dl);
+            // remember what we saw so the UI can show it without a live fetch
+            let mut updated = cfg;
+            updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
+            updated.last_known_latest = Some(out["latest_version"].as_str().unwrap_or("").to_string());
+            save_manager_config(&updated);
+        }
+        Err(e) => {
+            out["error"] = json!(e);
+        }
+    }
+    out
+}
+
+async fn get_manager_status(req: HttpRequest) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let status = web::block(manager_status_json_wrapper).await;
+    match status {
+        Ok(v) => HttpResponse::Ok().json(v),
+        Err(_) => HttpResponse::InternalServerError()
+            .json(json!({"error": "Update check failed"})),
+    }
+}
+
+fn manager_status_json_wrapper() -> serde_json::Value {
+    manager_status_json()
+}
+
+async fn save_manager_config_handler(req: HttpRequest, body: web::Json<serde_json::Value>) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let mut cfg = load_manager_config();
+    if let Some(v) = body.get("auto_start").and_then(|v| v.as_bool()) {
+        cfg.auto_start = v;
+        let (applied, detail) = apply_auto_start(v);
+        if !applied && !detail.is_empty() {
+            eprintln!("[manager] could not {} mc-web-manager: {}", if v { "enable" } else { "disable" }, detail);
+        }
+    }
+    if let Some(v) = body.get("auto_check").and_then(|v| v.as_bool()) {
+        cfg.auto_check = v;
+    }
+    if let Some(v) = body.get("auto_install").and_then(|v| v.as_bool()) {
+        cfg.auto_install = v;
+    }
+    if let Some(v) = body.get("update_check_interval_minutes") {
+        cfg.update_check_interval_minutes = if v.is_null() {
+            None
+        } else {
+            v.as_u64()
+        };
+    }
+    save_manager_config(&cfg);
+    HttpResponse::Ok().json(json!({"success": true, "config": cfg}))
+}
+
+async fn check_manager_update(req: HttpRequest) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let status = web::block(manager_status_json_wrapper).await;
+    match status {
+        Ok(v) => HttpResponse::Ok().json(v),
+        Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Update check failed"})),
+    }
+}
+
+/// Download the release zip, verify it contains a plausible binary, back up the
+/// running executable, swap it in, then restart the systemd service.
+fn download_and_install_manager(url: &str, version: &str) -> Result<String, String> {
+    use std::io::Read;
+
+    let dir = std::path::Path::new("./updates");
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create ./updates: {}", e))?;
+
+    let zip_path = dir.join(format!("mc-web-manager-{}.zip", version));
+    let staging = dir.join(format!("staging-{}", version));
+    let _ = std::fs::remove_dir_all(&staging);
+
+    // 1. download
+    let resp = ureq::get(url)
+        .timeout(std::time::Duration::from_secs(180))
+        .call()
+        .map_err(|e| format!("Download failed: {}", e))?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Download failed: {}", e))?;
+    if buf.len() < 10_000 {
+        return Err("Downloaded file is too small to be a release archive".to_string());
+    }
+    std::fs::write(&zip_path, &buf).map_err(|e| format!("Cannot save download: {}", e))?;
+
+    // 2. extract and locate the binary
+    let file = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Not a valid zip: {}", e))?;
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let mut found: Option<std::path::PathBuf> = None;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().to_string();
+        if entry.is_dir() || name.ends_with('/') {
+            continue;
+        }
+        let Some(safe) = entry.enclosed_name() else {
+            continue;
+        };
+        let out = staging.join(safe);
+        if let Some(parent) = out.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        let _ = std::io::copy(&mut entry, &mut w).map_err(|e| e.to_string())?;
+        if out.file_name().map(|f| f == "mc-web-manager").unwrap_or(false) {
+            found = Some(out.clone());
+        }
+    }
+
+    let new_bin = found.ok_or_else(|| {
+        "The archive does not contain an 'mc-web-manager' binary".to_string()
+    })?;
+    let size = std::fs::metadata(&new_bin).map(|m| m.len()).unwrap_or(0);
+    if size < 1_000_000 {
+        return Err(format!(
+            "Binary in archive is only {} bytes - refusing to install",
+            size
+        ));
+    }
+
+    // 3. back up the running executable, then swap it in.
+    // rename() is used instead of copy(): overwriting a running executable
+    // fails with ETXTBSY ("Text file busy"), whereas rename atomically replaces
+    // the directory entry and the running process simply keeps the old inode.
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot find running binary: {}", e))?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = dir.join(format!("backup-{}-{}", stamp, MANAGER_VERSION));
+    std::fs::copy(&exe, &backup).map_err(|e| format!("Cannot back up current binary: {}", e))?;
+
+    let tmp_exe = exe.with_extension("new");
+    let _ = std::fs::remove_file(&tmp_exe);
+    std::fs::copy(&new_bin, &tmp_exe)
+        .map_err(|e| format!("Cannot stage new binary: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_exe, std::fs::Permissions::from_mode(0o755));
+    }
+    std::fs::rename(&tmp_exe, &exe).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_exe);
+        format!(
+            "Install failed, previous binary kept at {}: {}",
+            backup.display(),
+            e
+        )
+    })?;
+
+    // 4. restart the service
+    let (restarted, _) = systemctl_cmd(&["restart", "mc-web-manager"]);
+
+    Ok(format!(
+        "Installed manager {} (previous binary backed up to {}). Restart {}.",
+        version,
+        backup.display(),
+        if restarted { "initiated" } else { "not initiated - run: sudo systemctl restart mc-web-manager" }
+    ))
+}
+
+async fn install_manager_update(req: HttpRequest) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let (url, version) = match fetch_manager_manifest() {
+        Ok((v, Some(u))) => (u, v),
+        Ok((_, None)) => {
+            return HttpResponse::BadRequest()
+                .json(json!({"error": "Update source has no \"url\" field"}))
+        }
+        Err(e) => return HttpResponse::BadRequest().json(json!({"error": e})),
+    };
+    if !is_newer(&version, MANAGER_VERSION) {
+        return HttpResponse::BadRequest()
+            .json(json!({"error": format!("{} is not newer than {}", version, MANAGER_VERSION)}));
+    }
+    match web::block(move || download_and_install_manager(&url, &version)).await {
+        Ok(Ok(msg)) => HttpResponse::Ok().json(json!({"success": true, "message": msg})),
+        Ok(Err(e)) => HttpResponse::BadRequest().json(json!({"error": e})),
+        Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Update task failed"})),
+    }
+}
+
+fn count_online_players(dir: &str) -> i64 {
+    let log_path = format!("{}/logs/latest.log", dir);
+    let content = match std::fs::read_to_string(&log_path) {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    let mut online: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in content.lines() {
+        if line.contains("joined the game") {
+            // Extract player name: "killertroll joined the game"
+            if let Some(idx) = line.find("joined the game") {
+                let before = &line[..idx];
+                // Find the last word before "joined"
+                let name = before.split_whitespace().last().unwrap_or("");
+                if !name.is_empty() {
+                    online.insert(name.to_string());
+                }
+            }
+        } else if line.contains("left the game") {
+            if let Some(idx) = line.find("left the game") {
+                let before = &line[..idx];
+                let name = before.split_whitespace().last().unwrap_or("");
+                if !name.is_empty() {
+                    online.remove(name);
+                }
+            }
+        } else if line.contains("lost connection") {
+            // "killertroll lost connection: ..."
+            if let Some(idx) = line.find("lost connection") {
+                let before = &line[..idx];
+                let name = before.split_whitespace().last().unwrap_or("");
+                if !name.is_empty() {
+                    online.remove(name);
+                }
+            }
+        }
+    }
+    online.len() as i64
+}
+
+async fn get_server(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => HttpResponse::Ok().json(json!({
+            "id": s.id,
+            "name": s.name,
+            "version": s.version,
+            "status": format!("{:?}", s.status),
+            "started_at": s.started_at.clone().unwrap_or_else(|| "N/A".to_string()),
+            "started_timestamp": s.started_timestamp,
+            "uptime": if let Some(ts) = s.started_timestamp {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+                let elapsed = now - ts;
+                let days = elapsed / 86400;
+                let hours = (elapsed % 86400) / 3600;
+                let mins = (elapsed % 3600) / 60;
+                let secs = elapsed % 60;
+                format!("{}d {}h {}m {}s", days, hours, mins, secs)
+            } else {
+                "N/A".to_string()
+            },
+            "timezone": "UTC",
+            "cpu_percent": 0.0,
+            "ram_used": 0.0,
+            "players": count_online_players(&s.directory.to_string_lossy()),
+            "description": format!("{} Minecraft Server", s.name),
+            "cf_id": s.curseforge_id.map(|v| v.to_string()).unwrap_or_default(),
+            "auto_update": s.auto_update,
+            "directory": s.directory.display().to_string(),
+            "log_location": s.log_location,
+            "java_override": s.java_override,
+            "execution_command": s.execution_command,
+            "stop_command": s.stop_command,
+            "autostart_delay": s.autostart_delay,
+            "server_ip": s.server_ip,
+            "server_port": s.server_port,
+            "shutdown_timeout": s.shutdown_timeout,
+            "ignored_crash_codes": s.ignored_crash_codes,
+            "remove_old_logs": s.remove_old_logs,
+            "auto_start": s.auto_start,
+            "crash_detection": s.crash_detection,
+        })),
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn delete_server(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "admin").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(config) = servers.remove(&server_id) {
+        // Stop the server if running
+        let dir = std::fs::canonicalize(&config.directory).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| config.directory.to_string_lossy().to_string());
+        let pid_file = format!("{}/server.pid", dir);
+        if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_content.trim().parse::<i32>() {
+                let _ = std::process::Command::new("kill").arg("-9").arg(pid.to_string()).output();
+            }
+        }
+        // Delete the server directory
+        let _ = std::fs::remove_dir_all(&dir);
+        // Save to disk
+        let _ = save_servers_to_disk(&servers);
+        HttpResponse::Ok().json(json!({"success": true}))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+async fn batch_delete_servers(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
+    let ids = req.get("ids").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut deleted: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        for id_val in &ids {
+            let id = match id_val.as_str() {
+                Some(s) => s,
+                None => continue,
+            };
+            if let Some(config) = servers.remove(id) {
+                let dir = std::fs::canonicalize(&config.directory)
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| config.directory.to_string_lossy().to_string());
+                let pid_file = format!("{}/server.pid", dir);
+                if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = pid_content.trim().parse::<i32>() {
+                        let _ = std::process::Command::new("kill").arg("-9").arg(pid.to_string()).output();
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+                deleted.push(id.to_string());
+            } else {
+                failed.push(id.to_string());
+            }
+        }
+        let _ = save_servers_to_disk(&servers);
+    }
+    HttpResponse::Ok().json(json!({"success": true, "deleted": deleted, "failed": failed}))
+}
+
+fn dir_stats(dir: &std::path::Path) -> (usize, u64) {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() && name == "backups" {
+                continue;
+            }
+            if path.is_dir() {
+                let (c, b) = dir_stats(&path);
+                count += c;
+                bytes += b;
+            } else {
+                count += 1;
+                bytes += std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    (count, bytes)
+}
+
+fn zip_server_dir(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    dir: &std::path::Path,
+    prefix: &str,
+    progress_files: &AtomicU64,
+    progress_bytes: &AtomicU64,
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() && name == "backups" {
+            continue;
+        }
+        let rel = if prefix.is_empty() { name.clone() } else { format!("{}/{}", prefix, name) };
+        let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        if path.is_dir() {
+            let _ = zip.add_directory(format!("{}/", rel), options);
+            zip_server_dir(zip, &path, &rel, progress_files, progress_bytes)?;
+        } else {
+            if zip.start_file(&rel, options).is_ok() {
+                if let Ok(mut f) = std::fs::File::open(&path) {
+                    let n = std::io::copy(&mut f, zip).unwrap_or(0);
+                    progress_bytes.fetch_add(n, Ordering::Relaxed);
+                }
+                progress_files.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn create_export_job(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
+    let ids_val = req.get("ids").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let id_strings: Vec<String> = ids_val.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+
+    let ids_to_export = if id_strings.is_empty() {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        servers.keys().cloned().collect::<Vec<String>>()
+    } else {
+        id_strings
+    };
+
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        for id in &ids_to_export {
+            if let Some(s) = servers.get(id) {
+                let dir = std::fs::canonicalize(&s.directory).unwrap_or_else(|_| s.directory.clone());
+                if dir.exists() && dir.is_dir() {
+                    found.push((id.clone(), dir));
+                }
+            }
+        }
+    }
+
+    if found.is_empty() {
+        return HttpResponse::NotFound().json(json!({"error": "No server folders found to export"}));
+    }
+
+    let count = found.len();
+    let (total_files, total_bytes): (usize, u64) = found
+        .iter()
+        .map(|(_, d)| dir_stats(d))
+        .fold((0usize, 0u64), |(c1, b1), (c2, b2)| (c1 + c2, b1 + b2));
+    let job_id = Uuid::new_v4().to_string();
+    let _ = std::fs::create_dir_all("./exports");
+    let file_path = format!("./exports/{}.zip", job_id);
+    let filename = if count == 1 {
+        format!("{}.zip", found[0].0)
+    } else {
+        format!("servers-export-{}.zip", chrono::Utc::now().format("%Y%m%d-%H%M%S"))
+    };
+
+    let progress_files = Arc::new(AtomicU64::new(0));
+    let progress_bytes = Arc::new(AtomicU64::new(0));
+
+    {
+        let mut jobs = data.export_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.insert(job_id.clone(), ExportJob {
+            status: "pending".to_string(),
+            file_path: file_path.clone(),
+            filename: filename.clone(),
+            error: None,
+            count,
+            total_files,
+            total_bytes,
+            progress_files: progress_files.clone(),
+            progress_bytes: progress_bytes.clone(),
+        });
+    }
+
+    let data_clone = data.clone();
+    let job_id_clone = job_id.clone();
+    let found_clone = found.clone();
+    let file_path_clone = file_path.clone();
+    std::thread::spawn(move || {
+        {
+            let mut jobs = data_clone.export_jobs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(job) = jobs.get_mut(&job_id_clone) {
+                job.status = "running".to_string();
+            }
+        }
+
+        let result = (|| -> Result<(), String> {
+            let file = std::fs::File::create(&file_path_clone).map_err(|e| e.to_string())?;
+            let mut zip = zip::ZipWriter::new(file);
+            let multi = found_clone.len() > 1;
+            for (id, dir) in &found_clone {
+                let prefix = if multi { id.as_str() } else { "" };
+                if multi {
+                    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+                    let _ = zip.add_directory(format!("{}/", id), options);
+                }
+                zip_server_dir(&mut zip, dir, prefix, &progress_files, &progress_bytes)?;
+            }
+            zip.finish().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+
+        let mut jobs = data_clone.export_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = jobs.get_mut(&job_id_clone) {
+            match result {
+                Ok(_) => job.status = "done".to_string(),
+                Err(e) => {
+                    job.status = "error".to_string();
+                    job.error = Some(e);
+                }
+            }
+        }
+    });
+
+    HttpResponse::Ok().json(json!({"job_id": job_id, "count": count, "total_files": total_files, "filename": filename}))
+}
+
+async fn get_export_status(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let job_id = path.into_inner();
+    let jobs = data.export_jobs.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(job) = jobs.get(&job_id) {
+        HttpResponse::Ok().json(json!({
+            "job_id": job_id,
+            "status": job.status,
+            "count": job.count,
+            "total_files": job.total_files,
+            "processed_files": job.progress_files.load(Ordering::Relaxed),
+            "total_bytes": job.total_bytes,
+            "processed_bytes": job.progress_bytes.load(Ordering::Relaxed),
+            "filename": job.filename,
+            "error": job.error,
+            "download_url": if job.status == "done" { format!("/servers/export/{}/download", job_id) } else { String::new() }
+        }))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Export job not found"}))
+    }
+}
+
+async fn download_export(data: web::Data<AppState>, path: web::Path<String>) -> Result<actix_files::NamedFile, actix_web::Error> {
+    let job_id = path.into_inner();
+    let (file_path, filename, status) = {
+        let jobs = data.export_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        match jobs.get(&job_id) {
+            Some(job) => (job.file_path.clone(), job.filename.clone(), job.status.clone()),
+            None => return Err(actix_web::error::ErrorNotFound("Export job not found")),
+        }
+    };
+    if status != "done" {
+        return Err(actix_web::error::ErrorNotFound("Export not ready"));
+    }
+    let file = actix_files::NamedFile::open(&file_path)
+        .map_err(actix_web::error::ErrorInternalServerError)?;
+    Ok(file.set_content_disposition(actix_web::http::header::ContentDisposition {
+        disposition: actix_web::http::header::DispositionType::Attachment,
+        parameters: vec![actix_web::http::header::DispositionParam::Filename(filename)],
+    }))
+}
+
+// ============ Server Import ============
+
+fn detect_mc_version(dir: &str) -> String {
+    if let Ok(props) = std::fs::read_to_string(format!("{}/server.properties", dir)) {
+        for line in props.lines() {
+            if let Some(v) = line.strip_prefix("version=") {
+                return v.trim().to_string();
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+fn detect_imported_server_type(dir: &str) -> (String, String, Option<i32>) {
+    // CurseForge modpack: manifest.json carries projectID and name
+    if let Ok(manifest) = std::fs::read_to_string(format!("{}/manifest.json", dir)) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&manifest) {
+            let pid = v.get("projectID").and_then(|p| p.as_i64()).map(|p| p as i32);
+            let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("Modpack").to_string();
+            let mc = v.get("minecraft").and_then(|m| m.get("version")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let version = if mc.is_empty() { format!("curseforge-{}", name) } else { format!("curseforge-{} ({})", name, mc) };
+            return ("curseforge".to_string(), version, pid);
+        }
+    }
+    let entries: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    let has_mods = std::path::Path::new(&format!("{}/mods", dir)).is_dir();
+    let has_fabric = std::path::Path::new(&format!("{}/.fabric", dir)).exists()
+        || entries.iter().any(|n| n.to_lowercase().contains("fabric"));
+    let has_forge = entries.iter().any(|n| {
+        let l = n.to_lowercase();
+        (l.contains("forge") && (l.ends_with(".jar") || l.ends_with(".sh"))) || l == "run.sh"
+    });
+    let mc_version = detect_mc_version(dir);
+    if has_mods || has_forge {
+        let t = if has_fabric { "fabric" } else { "forge" };
+        return (t.to_string(), mc_version, None);
+    }
+    ("vanilla".to_string(), mc_version, None)
+}
+
+fn ensure_start_script(dir: &str) {
+    let start = format!("{}/start.sh", dir);
+    if std::path::Path::new(&start).exists() {
+        let _ = std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+        return;
+    }
+    let run_sh = format!("{}/run.sh", dir);
+    if std::path::Path::new(&run_sh).exists() {
+        let _ = std::fs::set_permissions(&run_sh, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+        return;
+    }
+    let jar = std::fs::read_dir(dir).ok().and_then(|rd| {
+        rd.flatten()
+            .find(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.ends_with(".jar") && (n.contains("server") || n.contains("forge") || n.contains("fabric") || n.contains("paper") || n.contains("minecraft"))
+            })
+            .map(|e| e.file_name().to_string_lossy().to_string())
+    });
+    let script = if let Some(jar) = jar {
+        format!("#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec java -Xmx2G -Xms2G -jar '{}' nogui\n", jar)
+    } else {
+        "#!/bin/bash\ncd $(dirname $0)\n# No server jar found. Please configure start.sh manually.\n".to_string()
+    };
+    let _ = std::fs::write(&start, script);
+    let _ = std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+}
+
+async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::Multipart) -> impl Responder {
+    use futures_util::StreamExt;
+
+    let mut name = String::new();
+    let mut memory = "2G".to_string();
+    let mut zip_bytes: Option<Vec<u8>> = None;
+    let mut zip_filename = String::new();
+
+    while let Some(item) = payload.next().await {
+        let mut field = match item {
+            Ok(f) => f,
+            Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
+        };
+        let cd = field.content_disposition().clone();
+        let field_name = cd.get_name().unwrap_or("").to_string();
+        let mut buf = Vec::new();
+        while let Some(chunk) = field.next().await {
+            match chunk {
+                Ok(bytes) => buf.extend_from_slice(&bytes),
+                Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
+            }
+        }
+        if field_name == "file" {
+            zip_filename = cd.get_filename().unwrap_or("modpack.zip").to_string();
+            zip_bytes = Some(buf);
+        } else {
+            let val = String::from_utf8_lossy(&buf).to_string();
+            match field_name.as_str() {
+                "name" => name = val.trim().to_string(),
+                "memory" => memory = val.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+
+    let zip_bytes = match zip_bytes {
+        Some(b) if !b.is_empty() => b,
+        _ => return HttpResponse::BadRequest().json(json!({"error": "No zip file provided"})),
+    };
+
+    if name.is_empty() {
+        name = zip_filename.trim_end_matches(".zip").to_string();
+    }
+    if name.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "Server name required"}));
+    }
+ // Restrict ids to a safe charset: they end up in HTML attributes,
+    // element ids and URL segments.
+    let server_id: String = name
+        .replace(" ", "-")
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
+        .collect();
+    let server_dir = std::path::PathBuf::from(format!("./servers/{}", server_id));
+
+    {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        if servers.contains_key(&server_id) {
+            return HttpResponse::Conflict().json(json!({"error": "A server with that name already exists"}));
+        }
+    }
+
+    if std::fs::create_dir_all(&server_dir).is_err() {
+        return HttpResponse::InternalServerError().json(json!({"error": "Failed to create server directory"}));
+    }
+
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = match zip::ZipArchive::new(cursor) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&server_dir);
+            return HttpResponse::BadRequest().json(json!({"error": format!("Invalid zip: {}", e)}));
+        }
+    };
+
+    // Detect a single top-level folder (produced by multi-server exports)
+    let mut root_prefix = String::new();
+    if !archive.is_empty() {
+        let top = archive.by_index(0).ok().and_then(|f| {
+            let n = f.name().to_string();
+            let t = n.split('/').next().unwrap_or("").to_string();
+            if t.is_empty() || t == n { None } else { Some(t) }
+        });
+        if let Some(top) = top {
+            let prefix = format!("{}/", top);
+            let all_have = (0..archive.len()).all(|i| {
+                archive.by_index(i).map(|f| f.name().starts_with(&prefix)).unwrap_or(false)
+            });
+            if all_have {
+                root_prefix = prefix;
+            }
+        }
+    }
+
+    for i in 0..archive.len() {
+        let mut file = match archive.by_index(i) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        let rel = match file.enclosed_name() {
+            Some(p) => p.to_string_lossy().to_string(),
+            None => continue,
+        };
+        let rel = rel.strip_prefix(&root_prefix).unwrap_or(&rel).to_string();
+        if rel.is_empty() {
+            continue;
+        }
+        let out_path = server_dir.join(&rel);
+        if file.is_dir() {
+            let _ = std::fs::create_dir_all(&out_path);
+        } else {
+            if let Some(parent) = out_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut out) = std::fs::File::create(&out_path) {
+                let _ = std::io::copy(&mut file, &mut out);
+            }
+        }
+    }
+
+    let dir_str = server_dir.to_string_lossy().to_string();
+    let (server_type, version, curseforge_id) = detect_imported_server_type(&dir_str);
+    ensure_start_script(&dir_str);
+
+    let config = ServerConfig {
+        id: server_id.clone(),
+        name: name.clone(),
+        directory: server_dir.clone(),
+        version,
+        status: ServerStatus::Stopped,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        started_at: None,
+        started_timestamp: None,
+        curseforge_id,
+        installed_file_id: None,
+        server_type: server_type.clone(),
+        auto_update: false,
+        pid: None,
+        child: None,
+        startup_file: "start.sh".to_string(),
+        log_location: "logs/latest.log".to_string(),
+        java_override: default_java_for_mc_version("1.20.1").to_string(),
+        execution_command: "./start.sh".to_string(),
+        stop_command: "stop".to_string(),
+        autostart_delay: 10,
+        server_ip: "0.0.0.0".to_string(),
+        server_port: "25565".to_string(),
+        shutdown_timeout: 60,
+        ignored_crash_codes: "0".to_string(),
+        remove_old_logs: 0,
+        auto_start: false,
+        crash_detection: true,
+        memory,
+        last_backup: None,
+        discord_webhook_url: None,
+        backup_interval_minutes: None,
+        update_check_interval_minutes: None,
+        backup_retention_count: Some(5),
+        max_logs: Some(10),
+    };
+
+    {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        servers.insert(server_id.clone(), config);
+        let _ = save_servers_to_disk(&servers);
+    }
+
+    HttpResponse::Ok().json(json!({"success": true, "id": server_id, "server_type": server_type}))
+}
+
+async fn get_players(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = servers.get(&server_id) {
+        let dir = s.directory.to_string_lossy().to_string();
+        let read_json = |filename: &str| -> serde_json::Value {
+            let path = format!("{}/{}", dir, filename);
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|c| serde_json::from_str(&c).ok())
+                .unwrap_or(serde_json::json!([]))
+        };
+        HttpResponse::Ok().json(json!({
+            "whitelist": read_json("whitelist.json"),
+            "ops": read_json("ops.json"),
+            "banned_players": read_json("banned-players.json"),
+            "banned_ips": read_json("banned-ips.json"),
+            "known_players": read_json("usercache.json"),
+        }))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+async fn modify_players(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = servers.get(&server_id) {
+        let dir = s.directory.to_string_lossy().to_string();
+        drop(servers);
+        let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("add");
+        let list_type = req.get("list").and_then(|v| v.as_str()).unwrap_or("whitelist");
+        let filename = match list_type {
+            "whitelist" => "whitelist.json",
+            "ops" => "ops.json",
+            "banned_players" => "banned-players.json",
+            "banned_ips" => "banned-ips.json",
+            _ => "whitelist.json",
+        };
+        let filepath = format!("{}/{}", dir, filename);
+        let mut arr: Vec<serde_json::Value> = std::fs::read_to_string(&filepath)
+            .ok()
+            .and_then(|c| serde_json::from_str(&c).ok())
+            .unwrap_or(serde_json::json!([]))
+            .as_array().cloned().unwrap_or_default();
+
+        if action == "add" {
+            let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let entry = match list_type {
+                "whitelist" => json!({"uuid": "", "name": name}),
+                "ops" => json!({"uuid": "", "name": name, "level": 4, "bypassesPlayerLimit": false}),
+                "banned_players" => json!({"uuid": "", "name": name, "created": chrono::Utc::now().to_rfc3339(), "source": "Server", "expires": "forever", "reason": req.get("reason").and_then(|v| v.as_str()).unwrap_or("Banned by admin")}),
+                "banned_ips" => json!({"ip": name, "created": chrono::Utc::now().to_rfc3339(), "source": "Server", "expires": "forever", "reason": req.get("reason").and_then(|v| v.as_str()).unwrap_or("Banned by admin")}),
+                _ => json!({"name": name}),
+            };
+            // Avoid duplicates
+            let exists = arr.iter().any(|e| {
+                e.get("name").and_then(|v| v.as_str()) == Some(name) ||
+                e.get("ip").and_then(|v| v.as_str()) == Some(name)
+            });
+            if !exists {
+                arr.push(entry);
+            }
+        } else if action == "remove" {
+            let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            arr.retain(|e| {
+                e.get("name").and_then(|v| v.as_str()) != Some(name) &&
+                e.get("ip").and_then(|v| v.as_str()) != Some(name)
+            });
+        }
+
+        let json_str = serde_json::to_string_pretty(&arr).unwrap_or_default();
+        let _ = std::fs::write(&filepath, json_str);
+        HttpResponse::Ok().json(json!({"success": true, "list": arr}))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+async fn extract_zip(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = servers.get(&server_id) {
+        let dir = s.directory.clone();
+        drop(servers);
+        let filename = req.get("filename").and_then(|v| v.as_str()).unwrap_or("modpack.zip");
+        let zip_path = dir.join(filename);
+        if !zip_path.exists() {
+            return HttpResponse::NotFound().json(json!({"error": "Zip file not found"}));
+        }
+        // Extract
+        let file = match std::fs::File::open(&zip_path) {
+            Ok(f) => f,
+            Err(e) => return HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+        };
+        let mut archive = match zip::ZipArchive::new(file) {
+            Ok(a) => a,
+            Err(e) => return HttpResponse::InternalServerError().json(json!({"error": format!("Invalid zip: {}", e)})),
+        };
+        for i in 0..archive.len() {
+            let mut file = match archive.by_index(i) {
+                Ok(f) => f,
+                Err(_) => continue,
+            };
+            let Some(rel) = file.enclosed_name() else { continue };
+            let outpath = dir.join(rel);
+            if !outpath.starts_with(dir.as_path()) {
+                continue;
+            }
+            if file.is_dir() {
+                let _ = std::fs::create_dir_all(&outpath);
+            } else {
+                if let Some(parent) = outpath.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let mut outfile = match std::fs::File::create(&outpath) {
+                    Ok(f) => f,
+                    Err(_) => continue,
+                };
+                let _ = std::io::copy(&mut file, &mut outfile);
+            }
+        }
+        // Try to find a start.sh or create one
+        let start_sh = dir.join("start.sh");
+        if !start_sh.exists() {
+            // Find a jar
+            let jar = std::fs::read_dir(&dir).ok()
+                .and_then(|entries| entries.filter_map(|e| e.ok()).find(|e| {
+                    e.path().extension().map(|x| x == "jar").unwrap_or(false)
+                }))
+                .map(|e| e.file_name().to_string_lossy().to_string());
+            if let Some(jar_name) = jar {
+                let script = format!("#!/bin/bash\ncd $(dirname $0)\nexec java -Xmx2G -Xms2G -jar '{}' nogui\n", jar_name);
+                let _ = std::fs::write(&start_sh, &script);
+                let _ = std::fs::set_permissions(&start_sh, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+            }
+        }
+        // Write eula.txt
+        let _ = std::fs::write(dir.join("eula.txt"), "eula=true\n");
+        HttpResponse::Ok().json(json!({"success": true, "message": "Zip extracted successfully"}))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+async fn get_settings(data: web::Data<AppState>) -> impl Responder {
+    let api_key = data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let masked = if api_key.is_empty() {
+        "".to_string()
+    } else if api_key.len() > 8 {
+        format!("{}...{}", &api_key[..4], &api_key[api_key.len()-4..])
+    } else {
+        "****".to_string()
+    };
+    HttpResponse::Ok().json(json!({
+        "api_key_set": !api_key.is_empty(),
+        "api_key_masked": masked,
+    }))
+}
+
+async fn set_api_key(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
+    let key = req.get("api_key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut api_key = data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner());
+    *api_key = key.clone();
+    // Persist to file
+    let _ = std::fs::write("./servers/api_key.txt", &key);
+    // Also set env var
+    std::env::set_var("CURSEFORGE_API_KEY", key);
+    HttpResponse::Ok().json(json!({"success": true, "message": "API key updated"}))
+}
+
+async fn change_password(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
+    let username = req.get("username").and_then(|v| v.as_str()).unwrap_or("admin").to_string();
+    let old_password = req.get("old_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let new_password = req.get("new_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    
+    if new_password.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
+    }
+    
+    let mut users = data.users.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(user) = users.get_mut(&username) {
+        if !verify_password(&old_password, &user.password_hash) {
+            return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
+        }
+        user.password_hash = hash_password(&new_password);
+        HttpResponse::Ok().json(json!({"success": true, "message": "Password changed"}))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "User not found"}))
+    }
+}
+
+async fn send_server_command(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let cmd = body.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if cmd.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "No command provided"}));
+    }
+    // Take the stdin handle under a short lock; the await below must not hold it.
+    let stdin_handle = {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        servers
+            .get_mut(&server_id)
+            .and_then(|c| c.child.as_mut())
+            .and_then(|child| child.stdin.take())
+    };
+
+    let restore = |stdin: tokio::process::ChildStdin| {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(child) = servers.get_mut(&server_id).and_then(|c| c.child.as_mut()) {
+            child.stdin = Some(stdin);
+        }
+    };
+
+    if let Some(mut stdin) = stdin_handle {
+        use tokio::io::AsyncWriteExt;
+        if stdin.write_all(format!("{}\n", cmd).as_bytes()).await.is_ok() {
+            let _ = stdin.flush().await;
+            restore(stdin);
+            return HttpResponse::Ok().json(json!({"success": true, "output": ""}));
+        }
+        restore(stdin);
+    }
+    HttpResponse::InternalServerError().json(json!({"success": false, "output": "Failed to send command. Is the server running?"}))
+}
+
+async fn get_console_output(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let (dir, log_location) = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        match servers.get(&server_id) {
+            Some(s) => (s.directory.to_string_lossy().to_string(), s.log_location.clone()),
+            None => return HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+        }
+    };
+
+    // Try ring buffer first (direct process management)
+    let buf_output = {
+        let output = data.server_output.read().await;
+        if let Some(buf) = output.get(&server_id) {
+            buf.iter().cloned().collect::<Vec<_>>().join("\n")
+        } else {
+            String::new()
+        }
+    };
+    if !buf_output.is_empty() {
+        return HttpResponse::Ok().json(json!({"output": buf_output}));
+    }
+
+    let log_path = format!("{}/{}", dir, log_location);
+    // Read last 100 lines efficiently (seek from end for large files)
+    let tail = if let Ok(metadata) = std::fs::metadata(&log_path) {
+        let file_size = metadata.len();
+        if file_size > 1_000_000 {
+            // Large file: seek to ~100KB from end, read, take last 100 lines
+            use std::io::{Seek, SeekFrom, Read};
+            if let Ok(mut file) = std::fs::File::open(&log_path) {
+                let seek_pos = file_size.saturating_sub(100_000);
+                let _ = file.seek(SeekFrom::Start(seek_pos));
+                let mut buf = String::new();
+                let _ = file.read_to_string(&mut buf);
+                let lines: Vec<&str> = buf.lines().collect();
+                let start = if lines.len() > 100 { lines.len() - 100 } else { 0 };
+                lines[start..].join("\n")
+            } else {
+                String::new()
+            }
+        } else {
+            // Small file: read all
+            let content = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let lines: Vec<&str> = content.lines().collect();
+            let start = if lines.len() > 100 { lines.len() - 100 } else { 0 };
+            lines[start..].join("\n")
+        }
+    } else {
+        String::new()
+    };
+
+    HttpResponse::Ok().json(json!({"output": tail}))
+}
+
+async fn get_server_stats(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    let (pid, sdir) = if let Some(s) = servers.get(&server_id) {
+        (s.pid, s.directory.to_string_lossy().to_string())
+    } else {
+        (None, String::new())
+    };
+    let total_ram_mb = read_total_ram_mb();
+    drop(servers);
+
+    // Resolve bash PID to java PID (child process)
+    let resolved_pid = if let Some(p) = pid {
+        find_java_child_pid(p).or(Some(p))
+    } else {
+        None
+    };
+
+    let mut cpu_percent = 0.0f64;
+    let mut ram_mb = 0.0f64;
+
+    if let Some(pid) = resolved_pid {
+        // Read RSS from /proc/{pid}/statm
+        if let Ok(statm) = std::fs::read_to_string(format!("/proc/{}/statm", pid)) {
+            let parts: Vec<&str> = statm.split_whitespace().collect();
+            if parts.len() >= 2 {
+                if let Ok(rss_pages) = parts[1].parse::<u64>() {
+                    let page_size = 4096u64;
+                    ram_mb = (rss_pages * page_size) as f64 / (1024.0 * 1024.0);
+                }
+            }
+        }
+
+        // Compute CPU % from /proc/{pid}/stat
+        let mut cache = data.cpu_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
+            // utime is field 14, stime is field 15 (1-indexed), after comm which may contain spaces
+            let after_comm = stat.rfind(')').map(|i| &stat[i+2..]).unwrap_or("");
+            let fields: Vec<&str> = after_comm.split_whitespace().collect();
+            // fields[0] = state, [11] = utime (14-3? let's compute: after ')', field 3 is state at index 0, so utime (field 14) = index 11, stime (field 15) = index 12)
+            if fields.len() >= 13 {
+                let utime: u64 = fields[11].parse().unwrap_or(0);
+                let stime: u64 = fields[12].parse().unwrap_or(0);
+                let total = utime + stime;
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+                if let Some(prev) = cache.get(&server_id) {
+                    let dt = now.saturating_sub(prev.last_timestamp);
+                    if dt > 0 {
+                        let dcpu = total.saturating_sub(prev.last_utime_stime);
+                        // clock ticks per second = 100 (standard)
+                        cpu_percent = (dcpu as f64 / 100.0) / (dt as f64 / 1000.0) * 100.0;
+                        if cpu_percent > 100.0 { cpu_percent = 100.0; }
+                    }
+                }
+                cache.insert(server_id.clone(), CpuSample {
+                    last_utime_stime: total,
+                    last_timestamp: now,
+                });
+            }
+        }
+    }
+
+    let ram_percent = if total_ram_mb > 0.0 { (ram_mb / total_ram_mb) * 100.0 } else { 0.0 };
+
+    HttpResponse::Ok().json(json!({
+        "cpu_percent": cpu_percent,
+        "ram_percent": ram_percent,
+        "ram_used": ram_mb,
+        "ram_total": total_ram_mb,
+        "players": if sdir.is_empty() { 0 } else { count_online_players(&sdir) },
+        "max_players": 20,
+    }))
+}
+
+fn read_total_ram_mb() -> f64 {
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        for line in meminfo.lines() {
+            if line.starts_with("MemTotal:") {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    if let Ok(kb) = parts[1].parse::<f64>() {
+                        return kb / 1024.0;
+                    }
+                }
+            }
+        }
+    }
+    15400.0
+}
+
+async fn get_creation_progress(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let progress = data.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
+    let msg = progress.get(&server_id).cloned().unwrap_or_else(|| "Unknown".to_string());
+    let done = msg == "Done!";
+    HttpResponse::Ok().json(json!({"progress": msg, "done": done}))
+}
+
+async fn check_modpack_update(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    let (modpack_id, installed_file_id, auto_update) = if let Some(s) = servers.get(&server_id) {
+        (s.curseforge_id, s.installed_file_id, s.auto_update)
+    } else {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    };
+    drop(servers);
+
+    if modpack_id.is_none() {
+        return HttpResponse::BadRequest().json(json!({"error": "Not a CurseForge server"}));
+    }
+    let mid = modpack_id.unwrap();
+    let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+
+    match cf.get_modpack_files(mid, 1, 0) {
+        Ok(resp_data) => {
+            let first_file = resp_data.get("data").and_then(|d| d.get(0));
+            let latest_client_id = first_file.and_then(|f| f.get("id")).and_then(|id| id.as_i64()).unwrap_or(0) as i32;
+            let latest_server_id = first_file.and_then(|f| f.get("serverPackFileId")).and_then(|id| id.as_i64()).map(|id| id as i32);
+            let latest_file_id = latest_server_id.unwrap_or(latest_client_id);
+            let latest_file_name = first_file.and_then(|f| f.get("displayName")).and_then(|n| n.as_str()).unwrap_or("Unknown").to_string();
+            // Check if installed is up to date: matches either client or server pack ID
+            let has_update = match installed_file_id {
+                Some(id) => id != latest_client_id && latest_server_id.map(|sid| id != sid).unwrap_or(true),
+                None => true,
+            };
+            // Get current version name
+            let current_version = {
+                let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+                servers.get(&server_id).map(|s| s.version.clone()).unwrap_or_default()
+            };
+            HttpResponse::Ok().json(json!({
+                "modpack_id": mid,
+                "installed_file_id": installed_file_id,
+                "latest_file_id": latest_file_id,
+                "latest_file_name": latest_file_name,
+                "has_update": has_update,
+                "auto_update": auto_update,
+                "current_version": current_version,
+            }))
+        }
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": e})),
+    }
+}
+
+// Preserve world data: copy important files/folders to a temp location
+async fn perform_modpack_update(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    // Check for update first
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    let (modpack_id, installed_file_id, server_dir) = if let Some(s) = servers.get(&server_id) {
+        (s.curseforge_id, s.installed_file_id, s.directory.to_string_lossy().to_string())
+    } else {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    };
+    drop(servers);
+
+    if modpack_id.is_none() {
+        return HttpResponse::BadRequest().json(json!({"error": "Not a CurseForge server"}));
+    }
+    let mid = modpack_id.unwrap();
+    let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+
+    match cf.get_modpack_files(mid, 1, 0) {
+        Ok(resp_data) => {
+            let first_file = resp_data.get("data").and_then(|d| d.get(0));
+            let latest_client_id = first_file.and_then(|f| f.get("id")).and_then(|id| id.as_i64()).unwrap_or(0) as i32;
+            let latest_server_id = first_file.and_then(|f| f.get("serverPackFileId")).and_then(|id| id.as_i64()).map(|id| id as i32);
+            let latest_file_id = latest_server_id.unwrap_or(latest_client_id);
+            // Already up to date if installed matches either client or server ID
+            let already_up_to_date = match installed_file_id {
+                Some(id) => id == latest_client_id || latest_server_id.map(|sid| id == sid).unwrap_or(false),
+                None => false,
+            };
+            if already_up_to_date {
+                return HttpResponse::Ok().json(json!({"success": true, "message": "Already up to date"}));
+            }
+            // Download and install
+            match cf.download_file(mid, latest_file_id) {
+                Ok(file_data) => {
+                    // Ensure server dir exists
+                    let _ = std::fs::create_dir_all(&server_dir);
+
+                    // Delete everything EXCEPT world folders (world, world_nether, world_the_end)
+                    if let Ok(entries) = std::fs::read_dir(&server_dir) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if name == "world" || name == "world_nether" || name == "world_the_end" {
+                                continue; // Skip world folders - leave untouched
+                            }
+                            let path = entry.path();
+                            if path.is_dir() {
+                                let _ = std::fs::remove_dir_all(&path);
+                            } else {
+                                let _ = std::fs::remove_file(&path);
+                            }
+                        }
+                    }
+
+                    // Extract zip to temp dir first, then copy to server dir (skipping world folders)
+                    let temp_dir = format!("{}_extract_tmp", server_dir);
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+                    let _ = std::fs::create_dir_all(&temp_dir);
+                    let cursor = std::io::Cursor::new(&file_data);
+                    match zip::ZipArchive::new(cursor) {
+                        Ok(mut zip) => {
+                            if let Err(e) = zip.extract(&temp_dir) {
+                                let _ = std::fs::remove_dir_all(&temp_dir);
+                                return HttpResponse::InternalServerError().json(json!({"error": format!("Extract error: {}", e)}));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_dir_all(&temp_dir);
+                            return HttpResponse::InternalServerError().json(json!({"error": format!("Zip error: {}", e)}));
+                        }
+                    }
+
+                    // Copy from temp to server dir, skipping world folders and handling overrides/
+                    let has_overrides = std::path::Path::new(&format!("{}/overrides", temp_dir)).is_dir();
+                    let source_root = if has_overrides {
+                        format!("{}/overrides", temp_dir)
+                    } else {
+                        temp_dir.clone()
+                    };
+
+                    // Walk source_root and copy files to server_dir, skipping world folders
+                    fn copy_dir_recursive(src: &str, dst: &str) {
+                        if let Ok(entries) = std::fs::read_dir(src) {
+                            for entry in entries.flatten() {
+                                let name = entry.file_name().to_string_lossy().to_string();
+                                if name == "world" || name == "world_nether" || name == "world_the_end" {
+                                    continue; // Skip world folders
+                                }
+                                let src_path = entry.path();
+                                let dst_path = std::path::Path::new(dst).join(&name);
+                                if src_path.is_dir() {
+                                    let _ = std::fs::create_dir_all(&dst_path);
+                                    copy_dir_recursive(&src_path.to_string_lossy(), &dst_path.to_string_lossy());
+                                } else {
+                                    let _ = std::fs::copy(&src_path, &dst_path);
+                                }
+                            }
+                        }
+                    }
+                    copy_dir_recursive(&source_root, &server_dir);
+
+                    // Clean up temp dir
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+
+                    // Write eula.txt
+                    let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
+
+                    // Update installed_file_id and version
+                    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(s) = servers.get_mut(&server_id) {
+                        s.installed_file_id = Some(latest_file_id);
+                        s.version = format!("curseforge-{}", resp_data.get("data").and_then(|d| d.get(0)).and_then(|f| f.get("displayName")).and_then(|n| n.as_str()).unwrap_or("Unknown"));
+                    }
+                    let _ = save_servers_to_disk(&servers);
+
+                    // Verify files exist
+                    let file_count = std::fs::read_dir(&server_dir).map(|d| d.count()).unwrap_or(0);
+                    HttpResponse::Ok().json(json!({"success": true, "message": format!("Updated to latest version ({} items in directory, world folder preserved)", file_count), "file_id": latest_file_id}))
+                }
+
+                Err(e) => HttpResponse::InternalServerError().json(json!({"error": format!("Download failed: {}", e)})),
+            }
+        }
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": e})),
+    }
+}
+
+
+async fn list_modpack_versions(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    let (modpack_id, installed_file_id) = if let Some(s) = servers.get(&server_id) {
+        (s.curseforge_id, s.installed_file_id)
+    } else {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    };
+    drop(servers);
+
+    if modpack_id.is_none() {
+        return HttpResponse::BadRequest().json(json!({"error": "Not a CurseForge server"}));
+    }
+    let mid = modpack_id.unwrap();
+    let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+
+    match cf.get_modpack_files(mid, 20, 0) {
+        Ok(resp_data) => {
+            let files = resp_data.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+            let versions: Vec<serde_json::Value> = files.iter().map(|f| {
+                let file_id = f.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let server_pack_id = f.get("serverPackFileId").and_then(|v| v.as_i64()).map(|v| v as i32);
+                let install_id = server_pack_id.unwrap_or(file_id);
+                let display_name = f.get("displayName").and_then(|v| v.as_str()).unwrap_or("Unknown").to_string();
+                let file_name = f.get("fileName").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let is_installed = installed_file_id == Some(file_id) || installed_file_id == Some(install_id);
+                json!({
+                    "file_id": file_id,
+                    "install_id": install_id,
+                    "display_name": display_name,
+                    "file_name": file_name,
+                    "is_installed": is_installed,
+                    "has_server_pack": server_pack_id.is_some(),
+                })
+            }).collect();
+            HttpResponse::Ok().json(json!({
+                "modpack_id": mid,
+                "installed_file_id": installed_file_id,
+                "versions": versions,
+            }))
+        }
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": e})),
+    }
+}
+
+async fn install_modpack_version(data: web::Data<AppState>, path: web::Path<(String, i32)>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let (server_id, file_id) = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    let (modpack_id, server_dir) = if let Some(s) = servers.get(&server_id) {
+        (s.curseforge_id, s.directory.to_string_lossy().to_string())
+    } else {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    };
+    drop(servers);
+
+    if modpack_id.is_none() {
+        return HttpResponse::BadRequest().json(json!({"error": "Not a CurseForge server"}));
+    }
+    let mid = modpack_id.unwrap();
+    let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+
+    match cf.download_file(mid, file_id) {
+        Ok(file_data) => {
+            // Ensure server dir exists
+            let _ = std::fs::create_dir_all(&server_dir);
+
+            // Delete everything EXCEPT world folders (world, world_nether, world_the_end)
+            if let Ok(entries) = std::fs::read_dir(&server_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name == "world" || name == "world_nether" || name == "world_the_end" {
+                        continue; // Skip world folders - leave untouched
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+
+            // Extract zip to temp dir first, then copy to server dir (skipping world folders)
+            let temp_dir = format!("{}_extract_tmp", server_dir);
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let cursor = std::io::Cursor::new(&file_data);
+            match zip::ZipArchive::new(cursor) {
+                Ok(mut zip) => {
+                    if let Err(e) = zip.extract(&temp_dir) {
+                        let _ = std::fs::remove_dir_all(&temp_dir);
+                        return HttpResponse::InternalServerError().json(json!({"error": format!("Extract error: {}", e)}));
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+                    return HttpResponse::InternalServerError().json(json!({"error": format!("Zip error: {}", e)}));
+                }
+            }
+
+            // Copy from temp to server dir, skipping world folders and handling overrides/
+            let has_overrides = std::path::Path::new(&format!("{}/overrides", temp_dir)).is_dir();
+            let source_root = if has_overrides {
+                format!("{}/overrides", temp_dir)
+            } else {
+                temp_dir.clone()
+            };
+
+            // Walk source_root and copy files to server_dir, skipping world folders
+            fn copy_dir_recursive2(src: &str, dst: &str) {
+                if let Ok(entries) = std::fs::read_dir(src) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if name == "world" || name == "world_nether" || name == "world_the_end" {
+                            continue; // Skip world folders
+                        }
+                        let src_path = entry.path();
+                        let dst_path = std::path::Path::new(dst).join(&name);
+                        if src_path.is_dir() {
+                            let _ = std::fs::create_dir_all(&dst_path);
+                            copy_dir_recursive2(&src_path.to_string_lossy(), &dst_path.to_string_lossy());
+                        } else {
+                            let _ = std::fs::copy(&src_path, &dst_path);
+                        }
+                    }
+                }
+            }
+            copy_dir_recursive2(&source_root, &server_dir);
+
+            // Clean up temp dir
+            let _ = std::fs::remove_dir_all(&temp_dir);
+
+            // Make all .sh files in root executable
+            if let Ok(entries) = std::fs::read_dir(&server_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".sh") && entry.path().is_file() {
+                        let _ = std::fs::set_permissions(entry.path(), std::os::unix::fs::PermissionsExt::from_mode(0o755));
+                    }
+                }
+            }
+
+            // Write eula.txt
+            let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
+
+            // Try to get display name from modpack files
+            let version_name = match cf.get_modpack_files(mid, 20, 0) {
+                Ok(resp) => {
+                    let files = resp.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+                    files.iter().find(|f| f.get("id").and_then(|v| v.as_i64()).map(|v| v as i32) == Some(file_id) || f.get("serverPackFileId").and_then(|v| v.as_i64()).map(|v| v as i32) == Some(file_id))
+                        .and_then(|f| f.get("displayName")).and_then(|v| v.as_str()).map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("file-{}", file_id))
+                }
+                Err(_) => format!("file-{}", file_id),
+            };
+
+            // Update installed_file_id and version
+            let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = servers.get_mut(&server_id) {
+                s.installed_file_id = Some(file_id);
+                s.version = format!("curseforge-{}", version_name);
+            }
+            let _ = save_servers_to_disk(&servers);
+
+            // Verify files exist
+            let file_count = std::fs::read_dir(&server_dir).map(|d| d.count()).unwrap_or(0);
+            HttpResponse::Ok().json(json!({"success": true, "message": format!("Installed version ({} items in directory, world folder preserved)", file_count), "file_id": file_id}))
+        }
+
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": format!("Download failed: {}", e)})),
+    }
+}
+
+async fn get_update_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = servers.get(&server_id) {
+        HttpResponse::Ok().json(json!({
+            "update_check_interval_minutes": s.update_check_interval_minutes,
+            "installed_file_id": s.installed_file_id,
+            "curseforge_id": s.curseforge_id,
+        }))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+async fn set_update_config(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = servers.get_mut(&server_id) {
+        if let Some(val) = req.get("update_check_interval_minutes") {
+            if val.is_null() {
+                s.update_check_interval_minutes = None;
+            } else if let Some(interval) = val.as_u64() {
+                s.update_check_interval_minutes = Some(interval);
+            }
+        }
+        let _ = save_servers_to_disk(&servers);
+        HttpResponse::Ok().json(json!({"success": true}))
+    } else {
+        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+    }
+}
+
+async fn update_server(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>) -> impl Responder {
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    match servers.get_mut(&server_id) {
+        Some(s) => {
+            if let Some(name) = req.get("name").and_then(|v| v.as_str()) {
+                s.name = name.to_string();
+            }
+            HttpResponse::Ok().json(json!({"success": true}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    match servers.get_mut(&server_id) {
+        Some(s) => {
+            if let Some(v) = req.get("name").and_then(|v| v.as_str()) { s.name = v.to_string(); }
+            if let Some(v) = req.get("directory").and_then(|v| v.as_str()) { s.directory = std::path::PathBuf::from(v); }
+            if let Some(v) = req.get("log_location").and_then(|v| v.as_str()) { s.log_location = v.to_string(); }
+            if let Some(v) = req.get("java_override").and_then(|v| v.as_str()) { s.java_override = v.to_string(); }
+            if let Some(v) = req.get("execution_command").and_then(|v| v.as_str()) { s.execution_command = v.to_string(); }
+            if let Some(v) = req.get("stop_command").and_then(|v| v.as_str()) { s.stop_command = v.to_string(); }
+            if let Some(v) = req.get("autostart_delay").and_then(|v| v.as_i64()) { s.autostart_delay = v as i32; }
+            if let Some(v) = req.get("server_ip").and_then(|v| v.as_str()) { s.server_ip = v.to_string(); }
+            if let Some(v) = req.get("server_port").and_then(|v| v.as_str()) { s.server_port = v.to_string(); }
+            if let Some(v) = req.get("memory").and_then(|v| v.as_str()) { s.memory = v.to_string(); }
+            if let Some(v) = req.get("shutdown_timeout").and_then(|v| v.as_i64()) { s.shutdown_timeout = v as i32; }
+            if let Some(v) = req.get("ignored_crash_codes").and_then(|v| v.as_str()) { s.ignored_crash_codes = v.to_string(); }
+            if let Some(v) = req.get("remove_old_logs").and_then(|v| v.as_i64()) { s.remove_old_logs = v as i32; }
+            if let Some(v) = req.get("auto_start").and_then(|v| v.as_bool()) { s.auto_start = v; }
+            if let Some(v) = req.get("crash_detection").and_then(|v| v.as_bool()) { s.crash_detection = v; }
+            let _ = save_servers_to_disk(&servers);
+            HttpResponse::Ok().json(json!({"success": true, "message": "Config updated"}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+#[derive(Deserialize)]
+struct LogFileQuery {
+    file: Option<String>,
+}
+
+async fn get_server_logs(data: web::Data<AppState>, path: web::Path<String>, query: web::Query<LogFileQuery>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let log_dir = s.directory.join("logs");
+            let file_name = query.file.clone().unwrap_or_else(|| "server.log".to_string());
+
+            // Security: ensure path stays within logs directory
+            let file_path = match safe_resolve_path(&log_dir, &file_name) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+            };
+
+            // Handle .gz files
+            if file_name.ends_with(".gz") {
+                // Read gz file
+                use std::io::Read;
+                match std::fs::File::open(&file_path) {
+                    Ok(file) => {
+                        let mut gz = flate2::read::GzDecoder::new(file);
+                        let mut contents = String::new();
+                        match gz.read_to_string(&mut contents) {
+                            Ok(_) => {
+                                let lines: Vec<String> = contents.lines().map(|l| l.to_string()).collect();
+                                HttpResponse::Ok().json(json!({"logs": lines, "file": file_name}))
+                            }
+                            Err(_) => HttpResponse::Ok().json(json!({"logs": Vec::<String>::new(), "file": file_name})),
+                        }
+                    }
+                    Err(_) => HttpResponse::Ok().json(json!({"logs": Vec::<String>::new(), "file": file_name})),
+                }
+            } else {
+                match std::fs::read_to_string(&file_path) {
+                    Ok(contents) => {
+                        let lines: Vec<String> = contents.lines().map(|l| l.to_string()).collect();
+                        HttpResponse::Ok().json(json!({"logs": lines, "file": file_name}))
+                    }
+                    Err(_) => HttpResponse::Ok().json(json!({"logs": Vec::<String>::new(), "file": file_name})),
+                }
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn list_server_logs(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let log_dir = s.directory.join("logs");
+            let mut log_files = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&log_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    let modified = entry.metadata().ok()
+                        .and_then(|m| m.modified().ok())
+                        .map(|t| {
+                            let dt: chrono::DateTime<chrono::Utc> = t.into();
+                            dt.to_rfc3339()
+                        })
+                        .unwrap_or_default();
+                    log_files.push(json!({
+                        "name": name,
+                        "size": size,
+                        "modified_at": modified
+                    }));
+                }
+            }
+            // Sort: latest.log and server.log first, then by name descending
+            log_files.sort_by(|a, b| {
+                let a_name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let b_name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                // Prioritize current logs
+                let a_priority = if a_name == "latest.log" || a_name == "server.log" { 0 } else { 1 };
+                let b_priority = if b_name == "latest.log" || b_name == "server.log" { 0 } else { 1 };
+                if a_priority != b_priority {
+                    return a_priority.cmp(&b_priority);
+                }
+                b_name.cmp(a_name)
+            });
+            HttpResponse::Ok().json(json!({"logs": log_files}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+#[derive(Deserialize)]
+struct LogsConfigRequest {
+    max_logs: Option<u32>,
+    remove_old_logs: Option<i32>,
+}
+
+async fn get_logs_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            HttpResponse::Ok().json(json!({
+                "max_logs": s.max_logs.unwrap_or(10),
+                "remove_old_logs": s.remove_old_logs
+            }))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+/// Delete archived log files older than `keep_days` days. `latest.log` and
+/// `server.log` are never touched.
+fn prune_old_logs(log_dir: &std::path::Path, keep_days: i32) {
+    let cutoff = std::time::SystemTime::now()
+        - std::time::Duration::from_secs((keep_days.max(0) as u64) * 24 * 3600);
+    let entries = match std::fs::read_dir(log_dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "latest.log" || name == "server.log" {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if modified < cutoff && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        eprintln!("[logs] pruned {} log file(s) older than {} day(s)", removed, keep_days);
+    }
+}
+
+async fn set_logs_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<LogsConfigRequest>) -> impl Responder {
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    match servers.get_mut(&server_id) {
+        Some(s) => {
+            s.max_logs = body.max_logs;
+            s.remove_old_logs = body.remove_old_logs.unwrap_or(0);
+            let log_dir = s.directory.join("logs");
+            let keep_days = s.remove_old_logs;
+            let _ = save_servers_to_disk(&servers);
+            drop(servers);
+            if keep_days > 0 {
+                prune_old_logs(&log_dir, keep_days);
+            }
+            // Enforce max logs: delete oldest if over limit
+            let max_logs = body.max_logs.unwrap_or(10);
+            let mut log_files: Vec<_> = std::fs::read_dir(&log_dir)
+                .ok()
+                .map(|entries| {
+                    entries.flatten()
+                        .filter(|e| {
+                            let name = e.file_name().to_string_lossy().to_string();
+                            name != "latest.log" && name != "server.log"
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            log_files.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+            if log_files.len() > max_logs as usize {
+                let to_delete = log_files.len() - max_logs as usize;
+                for entry in log_files.iter().take(to_delete) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            HttpResponse::Ok().json(json!({"success": true, "message": "Logs config updated"}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+#[derive(Deserialize)]
+struct FilePathQuery {
+    path: Option<String>,
+}
+
+async fn list_server_files(data: web::Data<AppState>, path: web::Path<String>, query: web::Query<FilePathQuery>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let sub_path = query.path.clone().unwrap_or_default();
+            let target_dir = if sub_path.is_empty() {
+                s.directory.clone()
+            } else {
+                match safe_resolve_path(&s.directory, &sub_path) {
+                    Some(p) => p,
+                    None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+                }
+            };
+            let mut files = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&target_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let is_dir = entry.path().is_dir();
+                    files.push(json!({"name": name, "is_dir": is_dir}));
+                }
+            }
+            // Sort: directories first, then files, alphabetically
+            files.sort_by(|a, b| {
+                let a_dir = a.get("is_dir").and_then(|v| v.as_bool()).unwrap_or(false);
+                let b_dir = b.get("is_dir").and_then(|v| v.as_bool()).unwrap_or(false);
+                if a_dir != b_dir {
+                    return b_dir.cmp(&a_dir);
+                }
+                let a_name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let b_name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                a_name.cmp(b_name)
+            });
+            HttpResponse::Ok().json(json!({"files": files}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn get_server_schedule(_data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let _server_id = path.into_inner();
+    HttpResponse::Ok().json(json!({"schedule": []}))
+}
+
+
+// ============ File Management (Read/Write/Edit) ============
+
+#[derive(Deserialize)]
+struct FileContentRequest {
+    content: String,
+}
+
+async fn get_server_file(data: web::Data<AppState>, path: web::Path<(String, String)>) -> impl Responder {
+    let (server_id, file_name) = path.into_inner();
+    // Resolve under the lock, then release it before the blocking file read.
+    let file_path = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        match servers.get(&server_id) {
+            Some(s) => match safe_resolve_path(&s.directory, &file_name) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+            },
+            None => return HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+        }
+    };
+    let contents = tokio::task::spawn_blocking(move || std::fs::read_to_string(&file_path))
+        .await
+        .unwrap_or(Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
+    match contents {
+        Ok(contents) => HttpResponse::Ok().json(json!({"name": file_name, "content": contents})),
+        Err(_) => HttpResponse::NotFound().json(json!({"error": "File not found or not readable"})),
+    }
+}
+
+async fn write_server_file(data: web::Data<AppState>, path: web::Path<(String, String)>, body: web::Json<FileContentRequest>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let (server_id, file_name) = path.into_inner();
+    let file_path = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        match servers.get(&server_id) {
+            Some(s) => match safe_resolve_path(&s.directory, &file_name) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+            },
+            None => return HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+        }
+    };
+    if let Some(parent) = file_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let content_clone = body.content.clone();
+    let write_result = tokio::task::spawn_blocking(move || std::fs::write(&file_path, &content_clone))
+        .await
+        .unwrap_or(Err(std::io::Error::other("write failed")));
+    match write_result {
+        Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "File saved"})),
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+    }
+}
+
+async fn delete_server_file(data: web::Data<AppState>, path: web::Path<(String, String)>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let (server_id, file_name) = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let file_path = match safe_resolve_path(&s.directory, &file_name) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+            };
+            if file_path.is_dir() {
+                match std::fs::remove_dir_all(&file_path) {
+                    Ok(_) => HttpResponse::Ok().json(json!({"success": true})),
+                    Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                }
+            } else {
+                match std::fs::remove_file(&file_path) {
+                    Ok(_) => HttpResponse::Ok().json(json!({"success": true})),
+                    Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                }
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// ============ Directory Creation ============
+
+#[derive(Deserialize)]
+struct MkdirRequest {
+    path: String,
+}
+
+async fn create_directory(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<MkdirRequest>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let dir_path = match safe_resolve_path(&s.directory, &body.path) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+            };
+            match std::fs::create_dir_all(&dir_path) {
+                Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "Directory created"})),
+                Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// ============ Backup Management ============
+
+async fn create_backup(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let backup_dir = s.directory.join("backups");
+            let _ = std::fs::create_dir_all(&backup_dir);
+            let backup_name = format!("backup_{}.zip", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+            let backup_path = backup_dir.join(&backup_name);
+
+            let server_dir = s.directory.clone();
+            drop(servers);
+
+            // Create zip backup using zip crate
+            let result = (|| -> Result<(), String> {
+                let file = std::fs::File::create(&backup_path).map_err(|e| e.to_string())?;
+                let mut zip = zip::ZipWriter::new(file);
+                let options = zip::write::FileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated);
+
+                // Walk directory and add files
+                fn walk_dir(zip: &mut zip::ZipWriter<std::fs::File>, base: &std::path::Path, current: &std::path::Path, options: zip::write::FileOptions) -> Result<(), String> {
+                    for entry in std::fs::read_dir(current).map_err(|e| e.to_string())? {
+                        let entry = entry.map_err(|e| e.to_string())?;
+                        let path = entry.path();
+                        let relative = path.strip_prefix(base).map_err(|e| e.to_string())?;
+                        let name = relative.to_string_lossy().replace('\\', "/");
+
+                        if path.is_dir() {
+                            // Skip backups directory to avoid recursion
+                            if name == "backups" || name.starts_with("backups/") {
+                                continue;
+                            }
+                            zip.add_directory(format!("{}/", name), options).map_err(|e| e.to_string())?;
+                            walk_dir(zip, base, &path, options)?;
+                        } else {
+                            if name.starts_with("backups/") {
+                                continue;
+                            }
+                            zip.start_file(&name, options).map_err(|e| e.to_string())?;
+                            let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+                            std::io::copy(&mut f, zip).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Ok(())
+                }
+
+                                // Only backup the world directory, not jar/logs/configs
+                let world_dir = server_dir.join("world");
+                if world_dir.exists() && world_dir.is_dir() {
+                    walk_dir(&mut zip, &world_dir, &world_dir, options)?;
+                } else {
+                    let _ = zip.add_directory("world/", options);
+                }
+                zip.finish().map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+
+            // Update last_backup
+            let retention_val;
+            {
+                let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(s) = servers.get_mut(&server_id) {
+                    s.last_backup = Some(chrono::Utc::now().to_rfc3339());
+                }
+                let _ = save_servers_to_disk(&servers);
+                retention_val = servers.get(&server_id).and_then(|s| s.backup_retention_count).unwrap_or(5);
+            }
+
+            // Enforce retention: delete oldest backups if over limit
+            let retention = retention_val;
+            let mut backups: Vec<_> = std::fs::read_dir(&backup_dir)
+                .ok()
+                .map(|entries| {
+                    entries.flatten()
+                        .filter(|e| e.path().extension().map(|ext| ext == "zip").unwrap_or(false))
+                        .collect()
+                })
+                .unwrap_or_default();
+            
+            backups.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+            if backups.len() > retention as usize {
+                let to_delete = backups.len() - retention as usize;
+                for entry in backups.iter().take(to_delete) {
+                    match std::fs::remove_file(entry.path()) {
+                        Ok(_) => {}
+                        Err(e) => { eprintln!("Failed to delete {:?}: {}", entry.path(), e); }
+                    }
+                }
+            }
+
+            match result {
+                Ok(_) => {
+                    HttpResponse::Ok().json(json!({"success": true, "backup": backup_name, "message": "Backup created (.zip)"}))
+                }
+                Err(e) => {
+                    HttpResponse::InternalServerError().json(json!({"error": e}))
+                }
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn list_backups(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let backup_dir = s.directory.join("backups");
+            let mut backups = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&backup_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let size = if path.is_file() {
+                        std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let modified = entry.metadata().ok()
+                        .and_then(|m| m.modified().ok())
+                        .map(|t| {
+                            let dt: chrono::DateTime<chrono::Utc> = t.into();
+                            dt.to_rfc3339()
+                        })
+                        .unwrap_or_default();
+                    let created = entry.metadata().ok()
+                        .and_then(|m| m.created().ok())
+                        .map(|t| {
+                            let dt: chrono::DateTime<chrono::Utc> = t.into();
+                            dt.to_rfc3339()
+                        })
+                        .unwrap_or_default();
+                    backups.push((modified.clone(), json!({
+                        "name": name,
+                        "size": size,
+                        "created_at": created,
+                        "modified_at": modified,
+                        "is_dir": path.is_dir()
+                    })));
+                }
+            }
+            // Sort by modified time descending (newest first)
+            backups.sort_by(|a, b| b.0.cmp(&a.0));
+            let backups: Vec<_> = backups.into_iter().map(|(_, v)| v).collect();
+            HttpResponse::Ok().json(json!({"backups": backups}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn restore_backup(data: web::Data<AppState>, path: web::Path<(String, String)>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let (server_id, backup_name) = path.into_inner();
+    if backup_name.contains('/') || backup_name.contains('\\') || backup_name.contains("..") {
+        return HttpResponse::BadRequest().json(json!({"error": "Invalid backup name"}));
+    }
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let backup_dir = s.directory.join("backups");
+            let backup_path = backup_dir.join(&backup_name);
+            if !backup_path.exists() {
+                return HttpResponse::NotFound().json(json!({"error": "Backup not found"}));
+            }
+            let server_dir = s.directory.clone();
+            drop(servers);
+
+            let result = if backup_path.extension().map(|e| e == "zip").unwrap_or(false) {
+                // Restore from zip
+                (|| -> Result<(), String> {
+                    let file = std::fs::File::open(&backup_path).map_err(|e| e.to_string())?;
+                    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+                    for i in 0..archive.len() {
+                        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+                        // enclosed_name() rejects absolute paths and any `..`
+                        // component, so a crafted backup cannot write outside server_dir.
+                        let Some(rel) = file.enclosed_name() else { continue };
+                        let outpath = server_dir.join(rel);
+                        if !outpath.starts_with(server_dir.as_path()) {
+                            continue;
+                        }
+                        if file.is_dir() {
+                            std::fs::create_dir_all(&outpath).map_err(|e| e.to_string())?;
+                        } else {
+                            if let Some(parent) = outpath.parent() {
+                                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                            }
+                            let mut outfile = std::fs::File::create(&outpath).map_err(|e| e.to_string())?;
+                            std::io::copy(&mut file, &mut outfile).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Ok(())
+                })()
+            } else if backup_path.is_dir() {
+                // Restore from directory
+                let cmd = format!("cp -r '{}'/* '{}/' 2>&1", backup_path.display(), server_dir.display());
+                match std::process::Command::new("sh").arg("-c").arg(&cmd).output() {
+                    Ok(out) if out.status.success() => Ok(()),
+                    Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
+                    Err(e) => Err(e.to_string()),
+                }
+            } else {
+                Err("Unknown backup format".to_string())
+            };
+
+            match result {
+                Ok(_) => {
+                    HttpResponse::Ok().json(json!({"success": true, "message": "Backup restored"}))
+                }
+                Err(e) => {
+                    HttpResponse::InternalServerError().json(json!({"error": e}))
+                }
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn delete_backup(data: web::Data<AppState>, path: web::Path<(String, String)>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let (server_id, backup_name) = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let backup_path = s.directory.join("backups").join(&backup_name);
+            if backup_path.is_dir() {
+                match std::fs::remove_dir_all(&backup_path) {
+                    Ok(_) => HttpResponse::Ok().json(json!({"success": true})),
+                    Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                }
+            } else {
+                match std::fs::remove_file(&backup_path) {
+                    Ok(_) => HttpResponse::Ok().json(json!({"success": true})),
+                    Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                }
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// ============ Discord Bot Integration ============
+
+#[derive(Deserialize)]
+struct DiscordConfigRequest {
+    webhook_url: String,
+}
+
+async fn get_discord_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            HttpResponse::Ok().json(json!({
+                "webhook_url": s.discord_webhook_url.clone().unwrap_or_default(),
+                "configured": s.discord_webhook_url.is_some()
+            }))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn set_discord_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<DiscordConfigRequest>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    match servers.get_mut(&server_id) {
+        Some(s) => {
+            s.discord_webhook_url = Some(body.webhook_url.clone());
+            let _ = save_servers_to_disk(&servers);
+            HttpResponse::Ok().json(json!({"success": true, "message": "Discord webhook configured"}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn test_discord_webhook(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            if let Some(url) = &s.discord_webhook_url {
+                let payload = json!({
+                    "content": format!("✅ Test notification from Minecraft Server Manager for server **{}**", s.name),
+                    "username": "Minecraft Server Manager"
+                });
+                let result = ureq::post(url)
+                    .set("Content-Type", "application/json")
+                    .send_string(&payload.to_string());
+                match result {
+                    Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "Test notification sent"})),
+                    Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                }
+            } else {
+                HttpResponse::BadRequest().json(json!({"error": "Discord webhook not configured"}))
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// ============ Backup Auto-Config ============
+
+#[derive(Deserialize)]
+struct BackupConfigRequest {
+    interval_minutes: Option<u64>,
+    retention_count: Option<u32>,
+}
+
+async fn get_backup_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            HttpResponse::Ok().json(json!({
+                "interval_minutes": s.backup_interval_minutes,
+                "retention_count": s.backup_retention_count.unwrap_or(5)
+            }))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+async fn set_backup_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<BackupConfigRequest>) -> impl Responder {
+    let server_id = path.into_inner();
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    match servers.get_mut(&server_id) {
+        Some(s) => {
+            s.backup_interval_minutes = body.interval_minutes;
+            s.backup_retention_count = body.retention_count;
+            let _ = save_servers_to_disk(&servers);
+            HttpResponse::Ok().json(json!({"success": true, "message": "Backup config updated"}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// ============ File Upload/Download ============
+
+async fn download_file(data: web::Data<AppState>, path: web::Path<(String, String)>) -> impl Responder {
+    let (server_id, file_name) = path.into_inner();
+    let file_path = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        match servers.get(&server_id) {
+            Some(s) => match safe_resolve_path(&s.directory, &file_name) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().body("Access denied"),
+            },
+            None => return HttpResponse::NotFound().body("Server not found"),
+        }
+    };
+    let read_result = tokio::task::spawn_blocking(move || std::fs::read(&file_path))
+        .await
+        .unwrap_or(Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
+    match read_result {
+        Ok(contents) => {
+                    let content_type = if file_name.ends_with(".txt") || file_name.ends_with(".json") || file_name.ends_with(".yml") || file_name.ends_with(".yaml") || file_name.ends_with(".properties") || file_name.ends_with(".toml") || file_name.ends_with(".cfg") || file_name.ends_with(".conf") || file_name.ends_with(".log") {
+                        "text/plain; charset=utf-8"
+                    } else if file_name.ends_with(".zip") {
+                        "application/zip"
+                    } else if file_name.ends_with(".jar") {
+                        "application/java-archive"
+                    } else {
+                        "application/octet-stream"
+                    };
+                    HttpResponse::Ok()
+                        .insert_header(("Content-Disposition", format!("attachment; filename=\"{}\" ", file_name)))
+                        .content_type(content_type)
+                        .body(contents)
+                }
+        Err(_) => HttpResponse::NotFound().body("File not found"),
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadFileRequest {
+    filename: String,
+    content: String, // base64 encoded
+}
+
+async fn upload_file(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<UploadFileRequest>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let file_path = match safe_resolve_path(&s.directory, &body.filename) {
+                Some(p) => p,
+                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+            };
+            // Decode base64
+            use base64::Engine;
+            match base64::engine::general_purpose::STANDARD.decode(&body.content) {
+                Ok(contents) => {
+                    if let Some(parent) = file_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&file_path, contents) {
+                        Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "File uploaded"})),
+                        Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                    }
+                }
+                Err(_) => {
+                    // Try as plain text
+                    if let Some(parent) = file_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&file_path, &body.content) {
+                        Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "File uploaded (text)"})),
+                        Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+                    }
+                }
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// ============ Server Config (server.properties) ============
+
+async fn get_server_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let config_path = s.directory.join("server.properties");
+            match std::fs::read_to_string(&config_path) {
+                Ok(contents) => {
+                    let mut props = Vec::new();
+                    for line in contents.lines() {
+                        let line = line.trim();
+                        if line.is_empty() || line.starts_with('#') {
+                            continue;
+                        }
+                        if let Some(eq_pos) = line.find('=') {
+                            let key = line[..eq_pos].to_string();
+                            let value = line[eq_pos + 1..].to_string();
+                            props.push(json!({"key": key, "value": value}));
+                        }
+                    }
+                    HttpResponse::Ok().json(json!({"properties": props}))
+                }
+                Err(_) => HttpResponse::Ok().json(json!({"properties": []})),
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfigSaveRequest {
+    properties: Vec<ConfigProp>,
+}
+
+#[derive(Deserialize)]
+struct ConfigProp {
+    key: String,
+    value: String,
+}
+
+async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<ConfigSaveRequest>) -> impl Responder {
+    let server_id = path.into_inner();
+    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+    match servers.get(&server_id) {
+        Some(s) => {
+            let config_path = s.directory.join("server.properties");
+            // Read existing file to preserve comments and order
+            let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+            let lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+            let mut new_lines = Vec::new();
+            let mut prop_map: std::collections::HashMap<String, String> = body.properties.iter()
+                .map(|p| (p.key.clone(), p.value.clone()))
+                .collect();
+            
+            for line in &lines {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    new_lines.push(line.clone());
+                    continue;
+                }
+                if let Some(eq_pos) = trimmed.find('=') {
+                    let key = trimmed[..eq_pos].to_string();
+                    if let Some(val) = prop_map.remove(&key) {
+                        new_lines.push(format!("{}={}", key, val));
+                    } else {
+                        new_lines.push(line.clone());
+                    }
+                } else {
+                    new_lines.push(line.clone());
+                }
+            }
+            // Add any new properties not in original
+            for (key, val) in prop_map {
+                new_lines.push(format!("{}={}", key, val));
+            }
+            
+            match std::fs::write(&config_path, new_lines.join("\n") + "\n") {
+                Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "Config saved"})),
+                Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+            }
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    }
+}
+
+// Helper to save servers to disk
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_safe_resolve_path_normal() {
+        let base = Path::new("/tmp/test_base");
+        let _ = std::fs::create_dir_all(base);
+        let result = safe_resolve_path(base, "subdir/file.txt");
+        assert!(result.is_some());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn test_safe_resolve_path_traversal() {
+        let base = Path::new("/tmp/test_base2");
+        let _ = std::fs::create_dir_all(base);
+        assert!(safe_resolve_path(base, "../etc/passwd").is_none());
+        assert!(safe_resolve_path(base, "subdir/../../etc/passwd").is_none());
+        assert!(safe_resolve_path(base, "/etc/passwd").is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn test_safe_resolve_path_empty() {
+        let base = Path::new("/tmp/test_base3");
+        let _ = std::fs::create_dir_all(base);
+        let result = safe_resolve_path(base, "");
+        assert!(result.is_some());
+        assert_eq!(result.unwrap(), base);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn test_check_server_permission_admin() {
+        let mut servers_map = HashMap::new();
+        servers_map.insert("test".to_string(), ServerConfig {
+            id: "test".to_string(),
+            name: "test".to_string(),
+            directory: std::path::PathBuf::from("/tmp/test"),
+            version: "1.0".to_string(),
+            status: ServerStatus::Stopped,
+            created_at: "2024-01-01".to_string(),
+            started_at: None,
+            started_timestamp: None,
+            curseforge_id: None,
+            installed_file_id: None,
+            server_type: "vanilla".to_string(),
+            auto_update: false,
+            pid: None,
+            child: None,
+            startup_file: "start.sh".to_string(),
+            log_location: "logs/latest.log".to_string(),
+            java_override: "".to_string(),
+            execution_command: "".to_string(),
+            stop_command: "stop".to_string(),
+            autostart_delay: 0,
+            server_ip: "0.0.0.0".to_string(),
+            server_port: "25565".to_string(),
+            shutdown_timeout: 30,
+            ignored_crash_codes: "".to_string(),
+            remove_old_logs: 0,
+            auto_start: false,
+            crash_detection: true,
+            memory: "2G".to_string(),
+            last_backup: None,
+            discord_webhook_url: None,
+            backup_interval_minutes: None,
+                update_check_interval_minutes: None,
+            backup_retention_count: Some(5),
+            max_logs: Some(10),
+        });
+        let servers = std::sync::RwLock::new(servers_map);
+        assert!(check_server_permission(&servers, "test", "admin", "admin"));
+    }
+
+    #[test]
+    fn test_check_server_permission_nonexistent() {
+        let servers = std::sync::RwLock::new(HashMap::new());
+        assert!(!check_server_permission(&servers, "nonexistent", "user", "user"));
+    }
+
+    #[test]
+    fn test_hash_verify_password() {
+        let hash = hash_password("test123");
+        assert!(verify_password("test123", &hash));
+        assert!(!verify_password("wrong", &hash));
+    }
+
+    #[test]
+    fn test_verify_legacy_plaintext() {
+        // Legacy plaintext passwords should still work
+        assert!(verify_password("oldpass", "oldpass"));
+        assert!(!verify_password("wrong", "oldpass"));
+    }
+
+    #[test]
+    fn test_hex_roundtrip() {
+        let data = vec![0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+        let encoded = hex_encode(&data);
+        let decoded = hex_decode(&encoded);
+        assert_eq!(data, decoded);
+    }
+
+    #[test]
+    fn test_lock_poison_recovery() {
+        let m = std::sync::Mutex::new(7u32);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = m.lock().unwrap();
+            panic!("poison the lock");
+        }));
+        // A poisoned lock must stay usable: one panicking holder must not take
+        // down every subsequent request.
+        let guard = m.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(*guard, 7);
+    }
+
+    #[test]
+    fn test_session_age_ok() {
+        let now = chrono::Utc::now();
+        let hrs = |h: i64| (now - chrono::Duration::hours(h)).to_rfc3339();
+        assert!(session_age_ok(&hrs(0)), "fresh session should be valid");
+        assert!(session_age_ok(&hrs(24 * 6)), "6-day session should be valid");
+        assert!(!session_age_ok(&hrs(24 * 8)), "8-day session should be expired");
+        assert!(!session_age_ok("not-a-timestamp"), "garbage timestamp should be expired");
+    }
+
+    #[test]
+    fn test_is_newer_version_comparison() {
+        assert!(is_newer("81.0", "80.0"));
+        assert!(is_newer("80.1", "80.0"));
+        assert!(!is_newer("80.0", "80.0"));
+        assert!(!is_newer("79.9", "80.0"));
+        assert!(is_newer("10.0", "9.0"), "numeric, not lexical");
+    }
+
+    #[test]
+    fn test_safe_resolve_path_traversal_variants() {
+        let base = std::path::Path::new("/tmp/test_base4");
+        let _ = std::fs::create_dir_all(base);
+        assert!(safe_resolve_path(base, "..").is_none());
+        assert!(safe_resolve_path(base, "../").is_none());
+        assert!(safe_resolve_path(base, "foo/../../etc").is_none());
+        assert!(safe_resolve_path(base, "foo/../../../etc/passwd").is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+}
