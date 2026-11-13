@@ -4993,7 +4993,7 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
 // ============ Manager self-update ============
 
 /// Bump this on every release. Must match the release tag (e.g. "v0.0.81").
-const MANAGER_VERSION: &str = "0.0.81";
+const MANAGER_VERSION: &str = "0.0.82";
 /// GitHub repository that publishes the manager's own releases. Used when no
 /// explicit update manifest is configured.
 const MANAGER_REPO: &str = "nejc-kete/minecraft-server-manager";
