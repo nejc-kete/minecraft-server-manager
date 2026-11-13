@@ -128,7 +128,7 @@ next to the binary. The token is also sent when downloading the release asset.
 always wins over GitHub:
 
 ```json
-{"version": "81.0", "url": "https://example.com/81.0.zip"}
+{"version": "0.0.81", "url": "https://example.com/0.0.81.zip"}
 ```
 
 The archive must contain the `mc-web-manager` binary (any path inside the zip).
@@ -187,7 +187,7 @@ sudo systemctl restart mc-web-manager
 | Environment Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8081` | Web UI port |
-| `MC_MANAGER_UPDATE_URL` | (empty) | JSON manifest for manager self-update: `{"version":"81.0","url":"https://host/81.0.zip"}`. Takes priority over GitHub Releases |
+| `MC_MANAGER_UPDATE_URL` | (empty) | JSON manifest for manager self-update: `{"version":"0.0.81","url":"https://host/0.0.81.zip"}`. Takes priority over GitHub Releases |
 | `MC_MANAGER_GITHUB_TOKEN` | (empty) | GitHub token for the self-update check when the repository is private. Also read from `./manager_github_token` |
 | `CURSEFORGE_API_KEY` | (empty) | CurseForge API key for modpack features |
 | `RUST_LOG` | `info` | Log level |

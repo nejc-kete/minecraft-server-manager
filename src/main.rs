@@ -4995,8 +4995,8 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
 
 // ============ Manager self-update ============
 
-/// Bump this on every release. Must match the zip file name (e.g. "81.0.zip").
-const MANAGER_VERSION: &str = "81.0";
+/// Bump this on every release. Must match the release tag (e.g. "v0.0.81").
+const MANAGER_VERSION: &str = "0.0.81";
 /// GitHub repository that publishes the manager's own releases. Used when no
 /// explicit update manifest is configured.
 const MANAGER_REPO: &str = "nejc-kete/minecraft-server-manager";
@@ -5044,7 +5044,7 @@ struct ManagerRelease {
     token: Option<String>,
 }
 
-/// "81.0" -> [81, 0]; ignores any suffix like "-beta".
+/// "0.0.81" -> [0, 0, 81]; ignores any suffix like "-beta".
 fn version_tuple(v: &str) -> Vec<u64> {
     v.split(['.', '-', '_'])
         .map(|part| {
@@ -5070,7 +5070,7 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// An explicit JSON manifest: `{"version":"81.0","url":"https://host/81.0.zip"}`.
+/// An explicit JSON manifest: `{"version":"0.0.81","url":"https://host/0.0.81.zip"}`.
 fn fetch_manifest_json(url: &str) -> Result<ManagerRelease, String> {
     let body = ureq::get(url)
         .timeout(std::time::Duration::from_secs(10))
@@ -5102,7 +5102,7 @@ fn parse_github_release(body: &str) -> Result<(String, Option<String>), String> 
         .get("tag_name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "GitHub release has no tag_name".to_string())?;
-    // Tags are conventionally "v81.0"; MANAGER_VERSION is "81.0".
+    // Tags are conventionally "v0.0.81"; MANAGER_VERSION is "0.0.81".
     let version = tag.trim_start_matches('v').to_string();
     let url = json
         .get("assets")
@@ -7770,22 +7770,23 @@ mod tests {
     #[test]
     fn github_release_parses_tag_and_zip_asset() {
         let body = r#"{
-            "tag_name": "v81.0",
+            "tag_name": "v0.0.82",
             "assets": [
                 {"name": "manifest.json", "browser_download_url": "https://example/manifest.json"},
-                {"name": "mc-web-manager-81.0-linux-amd64.zip",
-                 "browser_download_url": "https://example/mc-web-manager-81.0-linux-amd64.zip"}
+                {"name": "mc-web-manager-0.0.82-linux-amd64.zip",
+                 "browser_download_url": "https://example/mc-web-manager-0.0.82-linux-amd64.zip"}
             ]
         }"#;
         let (version, url) = parse_github_release(body).expect("should parse");
         // the leading "v" is stripped so it compares against MANAGER_VERSION
-        assert_eq!(version, "81.0");
+        assert_eq!(version, "0.0.82");
         assert_eq!(
             url.as_deref(),
-            Some("https://example/mc-web-manager-81.0-linux-amd64.zip")
+            Some("https://example/mc-web-manager-0.0.82-linux-amd64.zip")
         );
-        assert!(is_newer(&version, "80.0"));
-        assert!(!is_newer(&version, "81.0"));
+        assert!(is_newer(&version, "0.0.81"));
+        assert!(is_newer(&version, "0.0.8"));
+        assert!(!is_newer(&version, "0.0.82"));
     }
 
     #[test]
@@ -7941,7 +7942,7 @@ mod tests {
 
     #[test]
     fn test_is_newer_version_comparison() {
-        assert!(is_newer("81.0", "80.0"));
+        assert!(is_newer("0.0.81", "0.0.80"));
         assert!(is_newer("80.1", "80.0"));
         assert!(!is_newer("80.0", "80.0"));
         assert!(!is_newer("79.9", "80.0"));

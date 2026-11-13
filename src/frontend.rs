@@ -1808,7 +1808,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                             </div>
                             <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.75rem;">
                                 Point <code>MC_MANAGER_UPDATE_URL</code> at a JSON file:<br>
-                                <code>{"version":"81.0","url":"https://host/81.0.zip"}</code>
+                                <code>{"version":"0.0.81","url":"https://host/0.0.81.zip"}</code>
                             </div>
                         </div>
 
