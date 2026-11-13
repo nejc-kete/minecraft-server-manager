@@ -2684,9 +2684,9 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                             <option value="viewer">Viewer</option>
                         </select>
                     </div>
-                    <div style="margin-bottom:1rem;">
+                    <div id="createAutoUpdateField" style="margin-bottom:1rem;display:none;">
                         <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
-                            <input type="checkbox" id="createAutoUpdate"> <span>Auto-update (CurseForge modpacks)</span>
+                            <input type="checkbox" id="createAutoUpdate"> <span>Auto-update this modpack (CurseForge modpacks only)</span>
                         </label>
                     </div>
                     <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
@@ -2696,6 +2696,9 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 </div>
             `;
             document.body.appendChild(modal);
+            const au = document.getElementById('createAutoUpdate');
+            if (au) au.checked = false;
+            toggleCreateFields();
         }
         function closeCreateModal() {
             const m = document.getElementById('createModal');
@@ -2706,6 +2709,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             document.getElementById('createVersionField').style.display = (type === 'curseforge' || type === 'manual') ? 'none' : 'block';
             document.getElementById('createModpackField').style.display = (type === 'curseforge') ? 'block' : 'none';
             document.getElementById('createZipField').style.display = (type === 'manual') ? 'block' : 'none';
+            document.getElementById('createAutoUpdateField').style.display = (type === 'curseforge') ? 'block' : 'none';
         }
         async function submitCreateServer() {
             const name = document.getElementById('createName').value.trim();
@@ -2723,77 +2727,78 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 if (!mid) { alert('Modpack ID required'); return; }
                 body.modpack_id = mid;
             }
-            // For CurseForge modpacks, close create modal and show progress modal
             const isCF = type === 'curseforge';
+            const serverId = name.replace(/ /g, '-').toLowerCase();
             let progressInterval = null;
-            if (isCF) {
+
+            // Shown only after the server has been accepted: closes the create
+            // form and streams the build progress for CurseForge modpacks.
+            const showProgressModal = () => {
                 closeCreateModal();
-                // Create separate progress modal
                 const pModal = document.createElement('div');
                 pModal.id = 'progressModal';
                 pModal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:1001;';
                 pModal.innerHTML = '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;width:95%;max-width:500px;max-height:90vh;overflow-y:auto;"><h3 style="margin-bottom:1rem;">Creating Server</h3><div id="progressText" style="color:var(--accent-green);margin-bottom:0.5rem;">Starting...</div><div style="background:var(--bg-dark);border-radius:4px;height:16px;overflow:hidden;margin-bottom:1rem;"><div id="progressBar" style="background:var(--accent-green);height:100%;width:5%;transition:width 0.5s;"></div></div><div id="progressTerminal" style="background:#000;color:#0f0;font-family:monospace;font-size:0.75rem;padding:0.5rem;border-radius:4px;max-height:200px;overflow-y:auto;"></div></div>';
                 document.body.appendChild(pModal);
-            }
-
-            // Poll progress
-                const serverId = name.replace(/ /g, '-').toLowerCase();
-                // Safety: remove modal after 120s max
-            setTimeout(() => { const pm = document.getElementById('progressModal'); if (pm) pm.remove(); clearInterval(progressInterval); loadServers(); }, 120000);
-            if (isCF) {
+                // Safety: never leave the modal stuck on screen.
+                setTimeout(() => {
+                    const pm = document.getElementById('progressModal');
+                    if (pm) pm.remove();
+                    clearInterval(progressInterval);
+                    loadServers();
+                }, 120000);
                 progressInterval = setInterval(async () => {
                     try {
                         const pres = await apiFetch('/servers/' + serverId + '/creation-progress');
-                        if (pres.ok) {
-                            const pinfo = await pres.json();
-                            document.getElementById('progressText').textContent = pinfo.progress;
-                            const term = document.getElementById('progressTerminal');
-                            if (term && term.textContent.indexOf(pinfo.progress) === -1) {
-                                term.textContent += pinfo.progress + '\n';
-                                term.scrollTop = term.scrollHeight;
-                            }
-                            // Update progress bar based on progress text
-                            const bar = document.getElementById('progressBar');
+                        if (!pres.ok) return;
+                        const pinfo = await pres.json();
+                        const txt = document.getElementById('progressText');
+                        if (txt) txt.textContent = pinfo.progress;
+                        const term = document.getElementById('progressTerminal');
+                        if (term && term.textContent.indexOf(pinfo.progress) === -1) {
+                            term.textContent += pinfo.progress + '\n';
+                            term.scrollTop = term.scrollHeight;
+                        }
+                        const bar = document.getElementById('progressBar');
+                        if (bar) {
                             if (pinfo.progress === 'Starting...') bar.style.width = '5%';
                             else if (pinfo.progress.includes('Downloading')) bar.style.width = '30%';
                             else if (pinfo.progress.includes('Downloaded')) bar.style.width = '70%';
                             else if (pinfo.progress.includes('Forge')) bar.style.width = '80%';
                             else if (pinfo.progress === 'Done!') bar.style.width = '100%';
                             else if (pinfo.progress.includes('Error')) bar.style.width = '100%';
-                            if (pinfo.done) {
-                                clearInterval(progressInterval);
-                                document.getElementById('progressText').textContent = 'Complete! Server created.';
-                                document.getElementById('progressBar').style.width = '100%';
-                                const pm = document.getElementById('progressModal');
-                                if (pm) { setTimeout(() => { pm.remove(); }, 1500); }
-                                loadServers();
-                                setTimeout(() => loadServers(), 3000);
-                            }
+                        }
+                        if (pinfo.done) {
+                            clearInterval(progressInterval);
+                            const t = document.getElementById('progressText');
+                            if (t) t.textContent = 'Complete! Server created.';
+                            const b = document.getElementById('progressBar');
+                            if (b) b.style.width = '100%';
+                            const pm = document.getElementById('progressModal');
+                            if (pm) setTimeout(() => pm.remove(), 1500);
+                            loadServers();
+                            setTimeout(() => loadServers(), 3000);
                         }
                     } catch (e) {}
                 }, 1000);
-            }
+            };
 
             try {
                 const res = await apiFetch('/servers', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
                 if (!res.ok) {
-                    if (isCF && progressInterval) clearInterval(progressInterval);
-                    const d = await res.json();
+                    const d = await res.json().catch(() => ({}));
                     alert('Failed: ' + (d.error || 'Unknown error'));
-                    const pm = document.getElementById('progressModal');
-                    if (pm) pm.remove();
-                    if (isCF) { closeCreateModal(); } else { closeCreateModal(); }
+                    // Keep the form open so the input can be corrected and retried.
+                    if (createBtn) { createBtn.disabled = false; createBtn.textContent = 'Create'; createBtn.style.opacity = '1'; }
+                    return;
                 }
-                // On success: keep polling for progress (polling handles modal removal)
-                // Re-enable button
-                if (createBtn) { createBtn.disabled = false; createBtn.textContent = 'Create'; createBtn.style.opacity = '1'; }
+                // Accepted: the create form is done for every server type.
+                closeCreateModal();
+                if (isCF) showProgressModal();
             } catch (e) {
-                if (isCF && progressInterval) clearInterval(progressInterval);
                 console.error('Create request error (may have timed out):', e);
                 if (createBtn) { createBtn.disabled = false; createBtn.textContent = 'Create'; createBtn.style.opacity = '1'; }
-                // Keep progress modal open, it will update via polling
             }
-            // Always refresh and poll for new servers (handles slow downloads)
             loadServers();
             setTimeout(() => loadServers(), 2000);
             setTimeout(() => loadServers(), 5000);
