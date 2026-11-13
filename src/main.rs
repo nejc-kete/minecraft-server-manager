@@ -2828,10 +2828,9 @@ pub struct CreationProgress {
 
 impl CreationProgress {
     fn pct(&self) -> u8 {
-        if self.total == 0 {
-            0
-        } else {
-            ((self.downloaded.min(self.total) * 100) / self.total) as u8
+        match (self.downloaded.min(self.total) * 100).checked_div(self.total) {
+            Some(p) if self.total > 0 => p as u8,
+            _ => 0,
         }
     }
 }
