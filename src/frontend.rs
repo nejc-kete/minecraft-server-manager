@@ -2771,8 +2771,8 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         const bar = document.getElementById('progressBar');
                         if (bar) bar.style.width = Math.max(2, Math.min(100, pct)) + '%';
                         const term = document.getElementById('progressTerminal');
-                        if (term && pinfo.progress && term.textContent.indexOf(pinfo.progress) === -1) {
-                            term.textContent += pinfo.progress + '\n';
+                        if (term && pinfo.detail && term.textContent !== pinfo.detail) {
+                            term.textContent = pinfo.detail;
                             term.scrollTop = term.scrollHeight;
                         }
                         if (pinfo.done) {

@@ -2824,6 +2824,8 @@ pub struct CreationProgress {
     done: bool,
     downloaded: u64,
     total: u64,
+    /// Tail of the installer's own output, shown in the progress terminal.
+    detail: String,
 }
 
 impl CreationProgress {
@@ -2840,6 +2842,27 @@ pub type ProgressMap = std::sync::Mutex<std::collections::HashMap<String, Creati
 fn prog_set(map: &ProgressMap, id: &str, text: &str) {
     let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
     m.entry(id.to_string()).or_default().text = text.to_string();
+}
+
+/// Append a line to the progress terminal, keeping only the tail so a verbose
+/// installer cannot grow the string without bound.
+fn prog_log(map: &ProgressMap, id: &str, line: &str) {
+    let line = line.trim_end();
+    if line.is_empty() {
+        return;
+    }
+    let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+    let e = m.entry(id.to_string()).or_default();
+    if !e.detail.is_empty() {
+        e.detail.push('\n');
+    }
+    e.detail.push_str(line);
+    while e.detail.len() > 4000 {
+        match e.detail.find('\n') {
+            Some(i) => { e.detail.drain(..=i); }
+            None => { e.detail.clear(); break; }
+        }
+    }
 }
 
 fn prog_bytes(map: &ProgressMap, id: &str, text: &str, downloaded: u64, total: u64) {
@@ -3222,26 +3245,41 @@ pub async fn create_server(
                         let start_script = format!("{}/start.sh", server_dir_clone);
                         // Handle different jar types: run.sh (modern Forge) vs .jar files
                         let script_content = if jar_name.ends_with(".sh") {
-                            // For Forge run.sh, set JAVA_HOME based on configured Java override
+                            // Forge run.sh: put the right Java on PATH and point
+                            // JAVA_HOME at the JDK root - the parent of bin, NOT bin
+                            // itself. run.sh and the args files expect a real home.
                             let java_path = resolve_java(&java_override_clone);
-                            let java_dir = std::path::Path::new(&java_path)
+                            let java_bin = std::path::Path::new(&java_path)
                                 .parent()
                                 .map(|p| p.to_string_lossy().to_string())
                                 .unwrap_or_default();
-                            let java_home_export = if java_dir.is_empty() {
+                            let java_home = std::path::Path::new(&java_path)
+                                .parent()
+                                .and_then(|p| p.parent())
+                                .map(|p| p.to_string_lossy().to_string())
+                                .filter(|p| !p.is_empty())
+                                .unwrap_or_else(|| java_bin.clone());
+                            let java_home_export = if java_bin.is_empty() {
                                 String::new()
                             } else {
-                                format!("export PATH=\"{}:$PATH\"
-export JAVA_HOME=\"{}\"\n", java_dir, java_dir)
+                                format!(
+                                    "export PATH=\"{}:$PATH\"\nexport JAVA_HOME=\"{}\"\n",
+                                    java_bin, java_home
+                                )
                             };
                             format!(
                                 "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\n{}exec ./{} nogui\n",
                                 java_home_export, jar_name
                             )
                         } else {
+                            // Resolve the Java this Minecraft version needs. The system
+                            // default is often wrong - install.sh sets 17, while 1.20.5+
+                            // needs 21 and 26+ needs 25 - and a bare `java` then dies with
+                            // UnsupportedClassVersionError on a freshly installed host.
+                            let java = resolve_java(&java_override_clone);
                             format!(
-                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec java -Xmx{} -Xms{} -jar {} nogui\n",
-                                memory_clone, memory_clone, jar_name
+                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec {} -Xmx{} -Xms{} -jar {} nogui\n",
+                                java, memory_clone, memory_clone, jar_name
                             )
                         };
                         let _ = std::fs::write(&start_script, script_content);
@@ -3544,25 +3582,36 @@ pub fn download_fabric_jar(
     std::fs::write(&installer_path, &buf)
         .map_err(|e| format!("Write error: {}", e))?;
 
-    // Run the Fabric installer using the configured Java
-    let java = resolve_java("");
-    let installer_output = std::process::Command::new(&java)
+    // Run the Fabric installer (it also downloads the Minecraft server jar).
+    let java = resolve_java(default_java_for_mc_version(_mc_version));
+    prog_set(progress, server_id, "Installing Fabric server (downloads Minecraft server)...");
+    let mut child = std::process::Command::new(&java)
         .arg("-jar")
         .arg(&installer_name)
         .arg("server")
         .arg("-downloadMinecraft")
         .current_dir(server_dir)
-        .output();
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to run Fabric installer: {}", e))?;
 
-    match installer_output {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Fabric installer failed (exit code {}): {}", output.status.code().unwrap_or(-1), stderr.trim()));
+    if let Some(out) = child.stdout.take() {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(out);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => prog_log(progress, server_id, &line),
+            }
         }
-        Err(e) => {
-            return Err(format!("Failed to run Fabric installer: {}", e));
-        }
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed to run Fabric installer: {}", e))?;
+    if !status.success() {
+        return Err(format!("Fabric installer failed (exit code {})", status.code().unwrap_or(-1)));
     }
 
     // Find the fabric-server-launch.jar that the installer created
@@ -3621,24 +3670,37 @@ pub fn download_forge_jar(
     std::fs::write(&installer_path, &buf)
         .map_err(|e| format!("Write error: {}", e))?;
 
-    // Run the Forge installer using the configured Java
-    let java = resolve_java("");
-    let installer_output = std::process::Command::new(&java)
+    // Run the Forge installer. This downloads the Minecraft server jar and the
+    // whole library tree, so it can take minutes - stream its output into the
+    // progress terminal instead of leaving the bar frozen.
+    let java = resolve_java(default_java_for_mc_version(mc_version));
+    prog_set(progress, server_id, "Installing Forge server files (downloads libraries, can take minutes)...");
+    let mut child = std::process::Command::new(&java)
         .arg("-jar")
         .arg(&installer_name)
         .arg("--installServer")
         .current_dir(server_dir)
-        .output();
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to run Forge installer: {}", e))?;
 
-    match installer_output {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Forge installer failed (exit code {}): {}", output.status.code().unwrap_or(-1), stderr.trim()));
+    if let Some(out) = child.stdout.take() {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(out);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => prog_log(progress, server_id, &line),
+            }
         }
-        Err(e) => {
-            return Err(format!("Failed to run Forge installer: {}", e));
-        }
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed to run Forge installer: {}", e))?;
+    if !status.success() {
+        return Err(format!("Forge installer failed (exit code {})", status.code().unwrap_or(-1)));
     }
 
     // Find the forge universal jar or run.sh that the installer created
@@ -6654,6 +6716,7 @@ async fn get_creation_progress(data: web::Data<AppState>, path: web::Path<String
         "downloaded": entry.downloaded,
         "total": entry.total,
         "pct": entry.pct(),
+        "detail": entry.detail,
     }))
 }
 
