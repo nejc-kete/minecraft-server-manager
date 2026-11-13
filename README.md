@@ -232,4 +232,8 @@ mc-web-manager (single binary)
 
 ## License
 
-MIT
+PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE).
+
+Free for personal, educational, charitable and internal use. Commercial use
+requires a paid licence from the copyright holder. This is not an OSI-approved
+open-source licence.
