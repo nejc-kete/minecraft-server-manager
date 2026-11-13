@@ -4356,13 +4356,10 @@ async fn main() -> std::io::Result<()> {
                 updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
                 updated.last_known_latest = Some(rel.version.clone());
                 save_manager_config(&updated);
-                if newer && updated.auto_install {
-                    if let Some(url) = rel.url.clone() {
-                        let token = rel.token.clone();
-                        match download_and_install_manager(&url, &rel.version, token.as_deref()) {
-                            Ok(msg) => eprintln!("[manager] auto-update: {}", msg),
-                            Err(e) => eprintln!("[manager] auto-update FAILED: {}", e),
-                        }
+                if newer && updated.auto_install && rel.download_target().is_some() {
+                    match download_and_install_manager(&rel) {
+                        Ok(msg) => eprintln!("[manager] auto-update: {}", msg),
+                        Err(e) => eprintln!("[manager] auto-update FAILED: {}", e),
                     }
                 }
             }
@@ -5039,9 +5036,24 @@ fn manager_github_token() -> Option<String> {
 /// A resolved manager release: the version to advertise plus where to fetch it.
 struct ManagerRelease {
     version: String,
+    /// Direct download URL (public release assets, or an explicit manifest).
     url: Option<String>,
+    /// GitHub API asset endpoint. For a PRIVATE repository `browser_download_url`
+    /// answers 404 even with a valid token, so when a token is configured the API
+    /// endpoint is used instead, with `Accept: application/octet-stream`.
+    api_url: Option<String>,
     /// Sent as `Authorization: Bearer` when downloading from GitHub.
     token: Option<String>,
+}
+
+impl ManagerRelease {
+    /// The URL to actually fetch, and whether to request the raw asset body.
+    fn download_target(&self) -> Option<(String, bool)> {
+        if let (Some(api), Some(_)) = (&self.api_url, &self.token) {
+            return Some((api.clone(), true));
+        }
+        self.url.clone().map(|u| (u, false))
+    }
 }
 
 /// "0.0.81" -> [0, 0, 81]; ignores any suffix like "-beta".
@@ -5090,12 +5102,14 @@ fn fetch_manifest_json(url: &str) -> Result<ManagerRelease, String> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    Ok(ManagerRelease { version, url: dl, token: None })
+    Ok(ManagerRelease { version, url: dl, api_url: None, token: None })
 }
 
 /// Extract the version and zip asset URL from a GitHub release JSON body.
 /// Exposed separately from the HTTP call so it can be unit tested.
-fn parse_github_release(body: &str) -> Result<(String, Option<String>), String> {
+/// Returns `(version, asset id, browser download url)`. The asset id is what
+/// actually gets downloaded for a private repository.
+fn parse_github_release(body: &str) -> Result<(String, Option<u64>, Option<String>), String> {
     let json: serde_json::Value = serde_json::from_str(body)
         .map_err(|e| format!("GitHub response is not valid JSON: {}", e))?;
     let tag = json
@@ -5104,7 +5118,7 @@ fn parse_github_release(body: &str) -> Result<(String, Option<String>), String> 
         .ok_or_else(|| "GitHub release has no tag_name".to_string())?;
     // Tags are conventionally "v0.0.81"; MANAGER_VERSION is "0.0.81".
     let version = tag.trim_start_matches('v').to_string();
-    let url = json
+    let asset = json
         .get("assets")
         .and_then(|a| a.as_array())
         .and_then(|assets| {
@@ -5114,11 +5128,13 @@ fn parse_github_release(body: &str) -> Result<(String, Option<String>), String> 
                     .map(|n| n.ends_with(".zip"))
                     .unwrap_or(false)
             })
-        })
+        });
+    let asset_id = asset.and_then(|a| a.get("id")).and_then(|v| v.as_u64());
+    let url = asset
         .and_then(|a| a.get("browser_download_url"))
         .and_then(|u| u.as_str())
         .map(|s| s.to_string());
-    Ok((version, url))
+    Ok((version, asset_id, url))
 }
 
 /// Ask GitHub for the newest release of MANAGER_REPO and pick its zip asset.
@@ -5149,8 +5165,10 @@ fn fetch_github_release() -> Result<ManagerRelease, String> {
         })?
         .into_string()
         .map_err(|e| format!("Could not read GitHub response: {}", e))?;
-    let (version, url) = parse_github_release(&body)?;
-    Ok(ManagerRelease { version, url, token })
+    let (version, asset_id, url) = parse_github_release(&body)?;
+    let api_url = asset_id
+        .map(|id| format!("https://api.github.com/repos/{}/releases/assets/{}", MANAGER_REPO, id));
+    Ok(ManagerRelease { version, url, api_url, token })
 }
 
 /// Resolution order: an explicit manifest (env var or `manager_update_url`
@@ -5296,6 +5314,8 @@ fn manager_status_json() -> serde_json::Value {
             updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
             updated.last_known_latest = Some(out["latest_version"].as_str().unwrap_or("").to_string());
             save_manager_config(&updated);
+            // report the check we just performed, not the previous one
+            out["last_check_at"] = json!(updated.last_check_at);
         }
         Err(e) => {
             out["error"] = json!(e);
@@ -5362,12 +5382,13 @@ async fn check_manager_update(req: HttpRequest) -> impl Responder {
 
 /// Download the release zip, verify it contains a plausible binary, back up the
 /// running executable, swap it in, then restart the systemd service.
-fn download_and_install_manager(
-    url: &str,
-    version: &str,
-    token: Option<&str>,
-) -> Result<String, String> {
+fn download_and_install_manager(release: &ManagerRelease) -> Result<String, String> {
     use std::io::Read;
+
+    let version = release.version.clone();
+    let (url, raw_asset) = release
+        .download_target()
+        .ok_or_else(|| "Update source has no download URL".to_string())?;
 
     let dir = std::path::Path::new("./updates");
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create ./updates: {}", e))?;
@@ -5376,10 +5397,14 @@ fn download_and_install_manager(
     let staging = dir.join(format!("staging-{}", version));
     let _ = std::fs::remove_dir_all(&staging);
 
-    // 1. download (GitHub release assets on a private repo need the token)
-    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(180));
-    if let Some(t) = token {
+    // 1. download (GitHub release assets on a private repo need the token, and
+    //    must go through the API asset endpoint rather than browser_download_url)
+    let mut req = ureq::get(&url).timeout(std::time::Duration::from_secs(180));
+    if let Some(t) = &release.token {
         req = req.set("Authorization", &format!("Bearer {}", t));
+    }
+    if raw_asset {
+        req = req.set("Accept", "application/octet-stream");
     }
     let resp = req
         .call()
@@ -5475,20 +5500,15 @@ async fn install_manager_update(req: HttpRequest) -> impl Responder {
         Ok(r) => r,
         Err(e) => return HttpResponse::BadRequest().json(json!({"error": e})),
     };
-    let url = match release.url.clone() {
-        Some(u) => u,
-        None => {
-            return HttpResponse::BadRequest()
-                .json(json!({"error": "Update source has no \"url\" field"}))
-        }
-    };
-    let version = release.version.clone();
-    if !is_newer(&version, MANAGER_VERSION) {
+    if release.download_target().is_none() {
         return HttpResponse::BadRequest()
-            .json(json!({"error": format!("{} is not newer than {}", version, MANAGER_VERSION)}));
+            .json(json!({"error": "Update source has no \"url\" field"}));
     }
-    let token = release.token.clone();
-    match web::block(move || download_and_install_manager(&url, &version, token.as_deref())).await {
+    if !is_newer(&release.version, MANAGER_VERSION) {
+        return HttpResponse::BadRequest()
+            .json(json!({"error": format!("{} is not newer than {}", release.version, MANAGER_VERSION)}));
+    }
+    match web::block(move || download_and_install_manager(&release)).await {
         Ok(Ok(msg)) => HttpResponse::Ok().json(json!({"success": true, "message": msg})),
         Ok(Err(e)) => HttpResponse::BadRequest().json(json!({"error": e})),
         Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Update task failed"})),
@@ -7773,13 +7793,14 @@ mod tests {
             "tag_name": "v0.0.82",
             "assets": [
                 {"name": "manifest.json", "browser_download_url": "https://example/manifest.json"},
-                {"name": "mc-web-manager-0.0.82-linux-amd64.zip",
+                {"id": 744913411, "name": "mc-web-manager-0.0.82-linux-amd64.zip",
                  "browser_download_url": "https://example/mc-web-manager-0.0.82-linux-amd64.zip"}
             ]
         }"#;
-        let (version, url) = parse_github_release(body).expect("should parse");
+        let (version, asset_id, url) = parse_github_release(body).expect("should parse");
         // the leading "v" is stripped so it compares against MANAGER_VERSION
         assert_eq!(version, "0.0.82");
+        assert_eq!(asset_id, Some(744913411));
         assert_eq!(
             url.as_deref(),
             Some("https://example/mc-web-manager-0.0.82-linux-amd64.zip")
@@ -7792,8 +7813,9 @@ mod tests {
     #[test]
     fn github_release_without_assets_has_no_url() {
         let body = r#"{"tag_name": "82.0", "assets": []}"#;
-        let (version, url) = parse_github_release(body).expect("should parse");
+        let (version, asset_id, url) = parse_github_release(body).expect("should parse");
         assert_eq!(version, "82.0");
+        assert!(asset_id.is_none());
         assert!(url.is_none());
     }
 
@@ -7807,9 +7829,31 @@ mod tests {
     fn github_release_ignores_non_zip_assets() {
         let body = r#"{"tag_name": "v83.0",
             "assets": [{"name": "manifest.json", "browser_download_url": "https://x/m.json"}]}"#;
-        let (version, url) = parse_github_release(body).expect("should parse");
+        let (version, asset_id, url) = parse_github_release(body).expect("should parse");
         assert_eq!(version, "83.0");
+        assert!(asset_id.is_none());
         assert!(url.is_none());
+    }
+
+    #[test]
+    fn private_repos_use_the_api_asset_endpoint() {
+        // With a token, the API endpoint wins over browser_download_url, which
+        // answers 404 for a private repository.
+        let rel = ManagerRelease {
+            version: "0.0.82".to_string(),
+            url: Some("https://github.com/x/y/releases/download/v0.0.82/a.zip".to_string()),
+            api_url: Some("https://api.github.com/repos/x/y/releases/assets/1".to_string()),
+            token: Some("tok".to_string()),
+        };
+        let (url, raw) = rel.download_target().expect("should have a target");
+        assert!(url.contains("/releases/assets/1"));
+        assert!(raw, "API asset downloads must request the raw body");
+
+        // Without a token there is no API endpoint, so fall back to the plain URL.
+        let rel = ManagerRelease { token: None, ..rel };
+        let (url, raw) = rel.download_target().expect("should have a target");
+        assert!(url.contains("releases/download"));
+        assert!(!raw);
     }
 
     #[test]
