@@ -33,7 +33,7 @@ pub struct AppState {
     pub users: std::sync::Mutex<HashMap<String, User>>,
     pub cf_api_key: std::sync::Mutex<String>,
     pub cpu_cache: std::sync::Mutex<HashMap<String, CpuSample>>,
-    pub creation_progress: std::sync::Mutex<HashMap<String, String>>,
+    pub creation_progress: crate::ProgressMap,
     pub server_output: tokio::sync::RwLock<HashMap<String, std::collections::VecDeque<String>>>,
     pub export_jobs: std::sync::Mutex<HashMap<String, ExportJob>>,
     pub sessions: std::sync::Mutex<HashMap<String, Session>>,

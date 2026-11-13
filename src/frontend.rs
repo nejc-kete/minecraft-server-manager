@@ -2727,9 +2727,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 if (!mid) { alert('Modpack ID required'); return; }
                 body.modpack_id = mid;
             }
-            const isCF = type === 'curseforge';
             const serverId = name.replace(/ /g, '-').toLowerCase();
             let progressInterval = null;
+            const fmtMB = (n) => {
+                const mb = n / (1024 * 1024);
+                return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.max(0, Math.round(n / 1024)) + ' KB';
+            };
 
             // Shown only after the server has been accepted: closes the create
             // form and streams the build progress for CurseForge modpacks.
@@ -2738,7 +2741,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 const pModal = document.createElement('div');
                 pModal.id = 'progressModal';
                 pModal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:1001;';
-                pModal.innerHTML = '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;width:95%;max-width:500px;max-height:90vh;overflow-y:auto;"><h3 style="margin-bottom:1rem;">Creating Server</h3><div id="progressText" style="color:var(--accent-green);margin-bottom:0.5rem;">Starting...</div><div style="background:var(--bg-dark);border-radius:4px;height:16px;overflow:hidden;margin-bottom:1rem;"><div id="progressBar" style="background:var(--accent-green);height:100%;width:5%;transition:width 0.5s;"></div></div><div id="progressTerminal" style="background:#000;color:#0f0;font-family:monospace;font-size:0.75rem;padding:0.5rem;border-radius:4px;max-height:200px;overflow-y:auto;"></div></div>';
+                pModal.innerHTML = '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;width:95%;max-width:500px;max-height:90vh;overflow-y:auto;"><h3 style="margin-bottom:1rem;">Creating Server</h3><div id="progressText" style="color:var(--accent-green);margin-bottom:0.35rem;">Starting...</div><div style="color:var(--text-muted);font-size:0.8rem;margin-bottom:0.5rem;"><span id="progressFrac">0 / 0 MB</span> &middot; <span id="progressPct">0%</span></div><div style="background:var(--bg-dark);border-radius:4px;height:16px;overflow:hidden;margin-bottom:1rem;"><div id="progressBar" style="background:var(--accent-green);height:100%;width:0%;transition:width 0.4s;"></div></div><div id="progressTerminal" style="background:#000;color:#0f0;font-family:monospace;font-size:0.75rem;padding:0.5rem;border-radius:4px;max-height:200px;overflow-y:auto;"></div></div>';
                 document.body.appendChild(pModal);
                 // Safety: never leave the modal stuck on screen.
                 setTimeout(() => {
@@ -2754,19 +2757,23 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         const pinfo = await pres.json();
                         const txt = document.getElementById('progressText');
                         if (txt) txt.textContent = pinfo.progress;
+                        const dl = pinfo.downloaded || 0;
+                        const tot = pinfo.total || 0;
+                        const pct = pinfo.pct != null
+                            ? pinfo.pct
+                            : (tot > 0 ? Math.round((dl * 100) / tot) : 0);
+                        const frac = document.getElementById('progressFrac');
+                        if (frac) {
+                            frac.textContent = fmtMB(dl) + ' / ' + (tot > 0 ? fmtMB(tot) : 'unknown');
+                        }
+                        const pctEl = document.getElementById('progressPct');
+                        if (pctEl) pctEl.textContent = pct + '%';
+                        const bar = document.getElementById('progressBar');
+                        if (bar) bar.style.width = Math.max(2, Math.min(100, pct)) + '%';
                         const term = document.getElementById('progressTerminal');
-                        if (term && term.textContent.indexOf(pinfo.progress) === -1) {
+                        if (term && pinfo.progress && term.textContent.indexOf(pinfo.progress) === -1) {
                             term.textContent += pinfo.progress + '\n';
                             term.scrollTop = term.scrollHeight;
-                        }
-                        const bar = document.getElementById('progressBar');
-                        if (bar) {
-                            if (pinfo.progress === 'Starting...') bar.style.width = '5%';
-                            else if (pinfo.progress.includes('Downloading')) bar.style.width = '30%';
-                            else if (pinfo.progress.includes('Downloaded')) bar.style.width = '70%';
-                            else if (pinfo.progress.includes('Forge')) bar.style.width = '80%';
-                            else if (pinfo.progress === 'Done!') bar.style.width = '100%';
-                            else if (pinfo.progress.includes('Error')) bar.style.width = '100%';
                         }
                         if (pinfo.done) {
                             clearInterval(progressInterval);
@@ -2774,13 +2781,14 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                             if (t) t.textContent = 'Complete! Server created.';
                             const b = document.getElementById('progressBar');
                             if (b) b.style.width = '100%';
+                            if (pctEl) pctEl.textContent = '100%';
                             const pm = document.getElementById('progressModal');
-                            if (pm) setTimeout(() => pm.remove(), 1500);
+                            if (pm) setTimeout(() => pm.remove(), 2000);
                             loadServers();
                             setTimeout(() => loadServers(), 3000);
                         }
                     } catch (e) {}
-                }, 1000);
+                }, 700);
             };
 
             try {
@@ -2794,7 +2802,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 }
                 // Accepted: the create form is done for every server type.
                 closeCreateModal();
-                if (isCF) showProgressModal();
+                showProgressModal();
             } catch (e) {
                 console.error('Create request error (may have timed out):', e);
                 if (createBtn) { createBtn.disabled = false; createBtn.textContent = 'Create'; createBtn.style.opacity = '1'; }

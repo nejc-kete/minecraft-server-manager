@@ -2781,6 +2781,19 @@ impl CurseForgeAPI {
     }
 
     pub fn download_file(&self, mod_id: i32, file_id: i32) -> Result<Vec<u8>, String> {
+        self.download_file_progressed(mod_id, file_id, &ProgressMap::default(), "", "Downloading...")
+    }
+
+    /// Same as `download_file`, but reports byte progress. An empty `server_id`
+    /// writes to a throwaway map, so the plain variant stays simple.
+    pub fn download_file_progressed(
+        &self,
+        mod_id: i32,
+        file_id: i32,
+        map: &ProgressMap,
+        server_id: &str,
+        label: &str,
+    ) -> Result<Vec<u8>, String> {
         // Get file metadata to find download URL
         let url = format!("{}/mods/{}/files/{}", self.base_url, mod_id, file_id);
         let response = ureq::get(&url)
@@ -2797,21 +2810,86 @@ impl CurseForgeAPI {
             .ok_or("No download URL found")?;
 
         // Download the file
-        let response = ureq::get(download_url)
-            .call()
-            .map_err(|e| format!("Download failed: {}", e))?;
-        let mut reader = response.into_reader();
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf)
-            .map_err(|e| format!("Read error: {}", e))?;
-        Ok(buf)
+        download_bytes_progressed(download_url, None, map, server_id, label)
     }
 }
 
 // ============ Modpack Install ============
 
-pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, server_id: &str, progress: &std::sync::Mutex<std::collections::HashMap<String, String>>) -> Result<(String, i32), String> {
-    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Fetching modpack info...".to_string()); }
+/// Progress for a server being created. Serialized to the UI, which renders the
+/// byte counters and drives the bar from `pct`.
+#[derive(Serialize, Clone, Default)]
+pub struct CreationProgress {
+    text: String,
+    done: bool,
+    downloaded: u64,
+    total: u64,
+}
+
+impl CreationProgress {
+    fn pct(&self) -> u8 {
+        if self.total == 0 {
+            0
+        } else {
+            ((self.downloaded.min(self.total) * 100) / self.total) as u8
+        }
+    }
+}
+
+pub type ProgressMap = std::sync::Mutex<std::collections::HashMap<String, CreationProgress>>;
+
+fn prog_set(map: &ProgressMap, id: &str, text: &str) {
+    let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(id.to_string()).or_default().text = text.to_string();
+}
+
+fn prog_bytes(map: &ProgressMap, id: &str, text: &str, downloaded: u64, total: u64) {
+    let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+    let e = m.entry(id.to_string()).or_default();
+    e.text = text.to_string();
+    e.downloaded = downloaded;
+    e.total = total;
+}
+
+/// Fetch `url` into memory, reporting bytes through the creation-progress map so
+/// the UI can show a real amount and percentage.
+fn download_bytes_progressed(
+    url: &str,
+    user_agent: Option<&str>,
+    map: &ProgressMap,
+    server_id: &str,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(300));
+    if let Some(ua) = user_agent {
+        req = req.set("User-Agent", ua);
+    }
+    let resp = req.call().map_err(|e| format!("Download failed: {}", e))?;
+    let total: u64 = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    prog_bytes(map, server_id, label, 0, total);
+    let mut reader = resp.into_reader();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut chunk).map_err(|e| format!("Download interrupted: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        prog_bytes(map, server_id, label, buf.len() as u64, total);
+    }
+    if total == 0 {
+        prog_bytes(map, server_id, label, buf.len() as u64, buf.len() as u64);
+    }
+    Ok(buf)
+}
+
+pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, server_id: &str, progress: &ProgressMap) -> Result<(String, i32), String> {
+    prog_set(progress, server_id, "Fetching modpack info...");
     let files_data = cf.get_modpack_files(modpack_id, 10, 0)?;
 
     let file_info = files_data.get("data")
@@ -2839,10 +2917,15 @@ pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, se
         .unwrap_or("Unknown")
         .to_string();
 
-    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Downloading modpack (this may take a while)...".to_string()); }
-    let file_data = cf.download_file(modpack_id, download_file_id)?;
+    let file_data = cf.download_file_progressed(
+        modpack_id,
+        download_file_id,
+        progress,
+        server_id,
+        "Downloading modpack...",
+    )?;
 
-    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Extracting modpack...".to_string()); }
+    prog_set(progress, server_id, "Extracting modpack...");
     let zip_path = format!("{}/{}", server_dir, file_name);
     fs::write(&zip_path, &file_data)
         .map_err(|e| format!("Write error: {}", e))?;
@@ -2856,7 +2939,7 @@ pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, se
     // Write eula.txt
     let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
 
-    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Installing Forge (this may take a while)...".to_string()); }
+    prog_set(progress, server_id, "Installing Forge (this may take a while)...");
     // Try to download and install Forge for Minecraft 1.12.2
     let forge_version = "1.12.2-14.23.5.2854";
     let forge_installer_url = format!(
@@ -2924,7 +3007,7 @@ pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, se
         );
     }
 
-    { let mut p = progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.to_string(), "Done!".to_string()); }
+    prog_set(progress, server_id, "Done!");
     Ok((display_name, download_file_id))
 }
 
@@ -3032,7 +3115,7 @@ pub async fn create_server(
         let startup_file_clone = startup_file.clone();
         let modpack_id_val = modpack_id;
 
-        { let mut p = data.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id.clone(), "Starting...".to_string()); }
+        prog_set(&data.creation_progress, &server_id, "Starting...");
 
         std::thread::spawn(move || {
             let cf = CurseForgeAPI::new(data_clone.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
@@ -3042,7 +3125,12 @@ pub async fn create_server(
                 }
                 Err(e) => {
                     eprintln!("CurseForge install error: {}", e);
-                    { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), format!("Error: {}", e)); }
+                    {
+                        let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
+                        let en = p.entry(server_id_clone.clone()).or_default();
+                        en.text = format!("Error: {}", e);
+                        en.done = true;
+                    }
                     ("1.20.1".to_string(), None)
                 }
             };
@@ -3089,7 +3177,12 @@ pub async fn create_server(
                 servers.insert(server_id_clone.clone(), config);
                 let _ = save_servers_to_disk(&servers);
             }
-            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Done!".to_string()); }
+            {
+                let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
+                let e = p.entry(server_id_clone.clone()).or_default();
+                e.text = "Done!".to_string();
+                e.done = true;
+            }
         });
 
         return HttpResponse::Accepted().json(json!({
@@ -3116,10 +3209,15 @@ pub async fn create_server(
         let java_override_clone = default_java_for_mc_version(&mc_version).to_string();
 
         std::thread::spawn(move || {
-            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Starting...".to_string()); }
-            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Downloading...".to_string()); }
+            prog_set(&data_clone.creation_progress, &server_id_clone, "Starting...");
             let (version, installed_file_id) = {
-                let download_result = download_server_jar(&server_type_clone, &mc_version_clone, &server_dir_clone);
+                let download_result = download_server_jar(
+                    &server_type_clone,
+                    &mc_version_clone,
+                    &server_dir_clone,
+                    &data_clone.creation_progress,
+                    &server_id_clone,
+                );
                 match download_result {
                     Ok(jar_name) => {
                         let start_script = format!("{}/start.sh", server_dir_clone);
@@ -3152,7 +3250,7 @@ export JAVA_HOME=\"{}\"\n", java_dir, java_dir)
                         if accept_eula_clone {
                             let _ = std::fs::write(format!("{}/eula.txt", server_dir_clone), "eula=true\n");
                         }
-                        { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Downloaded server jar...".to_string()); }
+                        prog_set(&data_clone.creation_progress, &server_id_clone, "Downloaded server jar");
                         (mc_version_clone.clone(), None)
                     }
                     Err(e) => {
@@ -3209,7 +3307,12 @@ export JAVA_HOME=\"{}\"\n", java_dir, java_dir)
                 servers.insert(server_id_clone.clone(), config);
                 let _ = save_servers_to_disk(&servers);
             }
-            { let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner()); p.insert(server_id_clone.clone(), "Done!".to_string()); }
+            {
+                let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
+                let e = p.entry(server_id_clone.clone()).or_default();
+                e.text = "Done!".to_string();
+                e.done = true;
+            }
         });
     }
 
@@ -3247,19 +3350,30 @@ fn default_java_for_mc_version(mc_version: &str) -> &'static str {
     }
 }
 
-pub fn download_server_jar(server_type: &str, mc_version: &str, server_dir: &str) -> Result<String, String> {
+pub fn download_server_jar(
+    server_type: &str,
+    mc_version: &str,
+    server_dir: &str,
+    progress: &ProgressMap,
+    server_id: &str,
+) -> Result<String, String> {
     match server_type {
-        "vanilla" => download_vanilla_jar(mc_version, server_dir),
-        "paper" => download_paper_jar(mc_version, server_dir),
-        "fabric" => download_fabric_jar(mc_version, server_dir),
-        "forge" => download_forge_jar(mc_version, server_dir),
+        "vanilla" => download_vanilla_jar(mc_version, server_dir, progress, server_id),
+        "paper" => download_paper_jar(mc_version, server_dir, progress, server_id),
+        "fabric" => download_fabric_jar(mc_version, server_dir, progress, server_id),
+        "forge" => download_forge_jar(mc_version, server_dir, progress, server_id),
         "curseforge" => Err("CurseForge requires a modpack ID".to_string()),
         "manual" => Err("Manual: please upload your .zip via the Files tab".to_string()),
         _ => Err(format!("Unknown server type: {}", server_type)),
     }
 }
 
-pub fn download_vanilla_jar(mc_version: &str, server_dir: &str) -> Result<String, String> {
+pub fn download_vanilla_jar(
+    mc_version: &str,
+    server_dir: &str,
+    progress: &ProgressMap,
+    server_id: &str,
+) -> Result<String, String> {
     // Get version manifest from Mojang
     let _ = mc_version;
     let manifest_url = "https://launchermeta.mojang.com/mc/game/version_manifest.json";
@@ -3307,14 +3421,7 @@ pub fn download_vanilla_jar(mc_version: &str, server_dir: &str) -> Result<String
     let jar_name = format!("minecraft_server_{}.jar", mc_version);
 
     // Download the jar
-    let jar_response = ureq::get(jar_url)
-        .call()
-        .map_err(|e| format!("Failed to download server jar: {}", e))?;
-
-    let mut reader = jar_response.into_reader();
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf)
-        .map_err(|e| format!("Read error: {}", e))?;
+    let buf = download_bytes_progressed(jar_url, None, progress, server_id, "Downloading server jar...")?;
 
     let jar_path = format!("{}/{}", server_dir, jar_name);
     std::fs::create_dir_all(server_dir)
@@ -3325,7 +3432,12 @@ pub fn download_vanilla_jar(mc_version: &str, server_dir: &str) -> Result<String
     Ok(jar_name)
 }
 
-pub fn download_paper_jar(mc_version: &str, server_dir: &str) -> Result<String, String> {
+pub fn download_paper_jar(
+    mc_version: &str,
+    server_dir: &str,
+    progress: &ProgressMap,
+    server_id: &str,
+) -> Result<String, String> {
     // PaperMC v3 API (https://fill.papermc.io/v3)
     // v2 API (api.papermc.io) was disabled July 1, 2026
     // API returns a JSON array directly
@@ -3378,15 +3490,13 @@ pub fn download_paper_jar(mc_version: &str, server_dir: &str) -> Result<String, 
         .and_then(|s| s.as_str());
 
     // Download the jar
-    let jar_response = ureq::get(jar_url)
-        .set("User-Agent", "mc-web-manager/1.0")
-        .call()
-        .map_err(|e| format!("Failed to download Paper jar: {}", e))?;
-
-    let mut reader = jar_response.into_reader();
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf)
-        .map_err(|e| format!("Read error: {}", e))?;
+    let buf = download_bytes_progressed(
+        jar_url,
+        Some("mc-web-manager/1.0"),
+        progress,
+        server_id,
+        "Downloading Paper jar...",
+    )?;
 
     // Verify SHA256 if provided by PaperMC API
     if let Some(expected_hash) = expected_sha256 {
@@ -3409,7 +3519,12 @@ pub fn download_paper_jar(mc_version: &str, server_dir: &str) -> Result<String, 
 }
 
 
-pub fn download_fabric_jar(_mc_version: &str, server_dir: &str) -> Result<String, String> {
+pub fn download_fabric_jar(
+    _mc_version: &str,
+    server_dir: &str,
+    progress: &ProgressMap,
+    server_id: &str,
+) -> Result<String, String> {
     // Download Fabric installer jar
     let installer_version = "1.1.2";
     let installer_url = format!(
@@ -3417,14 +3532,13 @@ pub fn download_fabric_jar(_mc_version: &str, server_dir: &str) -> Result<String
         installer_version, installer_version
     );
 
-    let jar_response = ureq::get(&installer_url)
-        .call()
-        .map_err(|e| format!("Failed to download Fabric installer: {}", e))?;
-
-    let mut reader = jar_response.into_reader();
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf)
-        .map_err(|e| format!("Read error: {}", e))?;
+    let buf = download_bytes_progressed(
+        &installer_url,
+        None,
+        progress,
+        server_id,
+        "Downloading Fabric installer...",
+    )?;
 
     let installer_name = format!("fabric-installer-{}.jar", installer_version);
     let installer_path = format!("{}/{}", server_dir, installer_name);
@@ -3469,7 +3583,12 @@ pub fn download_fabric_jar(_mc_version: &str, server_dir: &str) -> Result<String
     Ok(launch_jar)
 }
 
-pub fn download_forge_jar(mc_version: &str, server_dir: &str) -> Result<String, String> {
+pub fn download_forge_jar(
+    mc_version: &str,
+    server_dir: &str,
+    progress: &ProgressMap,
+    server_id: &str,
+) -> Result<String, String> {
     // Known Forge versions for popular MC versions
     let forge_version = match mc_version {
         "1.16.5" => "36.2.0",
@@ -3490,14 +3609,13 @@ pub fn download_forge_jar(mc_version: &str, server_dir: &str) -> Result<String, 
         mc_version, forge_version, mc_version, forge_version
     );
 
-    let jar_response = ureq::get(&installer_url)
-        .call()
-        .map_err(|e| format!("Failed to download Forge installer: {}", e))?;
-
-    let mut reader = jar_response.into_reader();
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf)
-        .map_err(|e| format!("Read error: {}", e))?;
+    let buf = download_bytes_progressed(
+        &installer_url,
+        None,
+        progress,
+        server_id,
+        "Downloading Forge installer...",
+    )?;
 
     let installer_name = format!("forge-{}-{}-installer.jar", mc_version, forge_version);
     let installer_path = format!("{}/{}", server_dir, installer_name);
@@ -4242,7 +4360,7 @@ async fn main() -> std::io::Result<()> {
         users: Mutex::new(users_map),
         cf_api_key: Mutex::new(api_key),
         cpu_cache: Mutex::new(HashMap::new()),
-        creation_progress: std::sync::Mutex::new(HashMap::new()),
+        creation_progress: ProgressMap::default(),
         server_output: tokio::sync::RwLock::new(HashMap::new()),
         export_jobs: std::sync::Mutex::new(HashMap::new()),
         sessions: Mutex::new(HashMap::new()),
@@ -6529,9 +6647,15 @@ fn read_total_ram_mb() -> f64 {
 async fn get_creation_progress(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
     let server_id = path.into_inner();
     let progress = data.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
-    let msg = progress.get(&server_id).cloned().unwrap_or_else(|| "Unknown".to_string());
-    let done = msg == "Done!";
-    HttpResponse::Ok().json(json!({"progress": msg, "done": done}))
+    let entry = progress.get(&server_id).cloned().unwrap_or_default();
+    let done = entry.done || entry.text == "Done!";
+    HttpResponse::Ok().json(json!({
+        "progress": entry.text,
+        "done": done,
+        "downloaded": entry.downloaded,
+        "total": entry.total,
+        "pct": entry.pct(),
+    }))
 }
 
 async fn check_modpack_update(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
