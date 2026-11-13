@@ -9,6 +9,10 @@
 # Local manager settings (update manifest state)
 /manager_settings.json
 
+# Update source + token (runtime only; a token must never be committed)
+/manager_update_url
+/manager_github_token
+
 # Logs
 *.log
 
