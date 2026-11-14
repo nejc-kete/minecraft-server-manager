@@ -3080,7 +3080,7 @@ fn install_loader(
 
     if loader == "fabric" {
         // Fabric's server jar is the launcher itself.
-        write_start_script(std::path::Path::new(server_dir), "fabric-server-launcher.jar", mem, &java_label);
+        write_start_script(std::path::Path::new(server_dir), "fabric-server-launcher.jar", mem, java_label);
         return Ok(());
     }
 
@@ -3089,7 +3089,7 @@ fn install_loader(
         server_id,
         &format!("Installing {} (this takes a while)...", loader),
     );
-    let java = resolve_java(&java_label);
+    let java = resolve_java(java_label);
     // Run installer with a timeout so a stuck download doesn't hang forever.
     let output = std::process::Command::new(&java)
         .arg("-jar")
@@ -3118,7 +3118,7 @@ fn install_loader(
         Some(j) => j,
         None => return Err(format!("{} installer produced no server jar", loader)),
     };
-    write_start_script(std::path::Path::new(server_dir), &target, mem, &java_label);
+    write_start_script(std::path::Path::new(server_dir), &target, mem, java_label);
     Ok(())
 }
 
