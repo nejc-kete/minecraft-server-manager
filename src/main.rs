@@ -8174,6 +8174,7 @@ mod tests {
                 update_check_interval_minutes: None,
             backup_retention_count: Some(5),
             max_logs: Some(10),
+            launch_target: None,
         });
         let servers = std::sync::RwLock::new(servers_map);
         assert!(check_server_permission(&servers, "test", "admin", "admin"));
