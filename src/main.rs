@@ -2198,19 +2198,26 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                 const res = await apiFetch('/servers/' + serverId);
                 if (!res.ok) return;
                 const s = await res.json();
+                // directory / java_override / execution_command / stop_command
+                // decide what the manager execs, so they are admin-only.
+                const cfgIsAdmin = localStorage.getItem('permission') === 'admin';
+                const adminOnly = (html) => (cfgIsAdmin ? html : '');
                 const container = document.getElementById('configProps');
                 container.innerHTML = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;">' +
                     '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Name</label>' +
                     '<input type="text" id="cfg_name" value="' + escapeHtml(s.name||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
                     '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">What you wish to call this server</div></div>' +
-                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Working Directory</label>' +
-                    '<input type="text" id="cfg_directory" value="' + escapeHtml(s.directory||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
-                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Absolute full path (not including executable)</div></div>' +
+                    adminOnly(
+                        '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Working Directory</label>' +
+                        '<input type="text" id="cfg_directory" value="' + escapeHtml(s.directory||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                        '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Absolute full path (not including executable)</div></div>'
+                    ) +
                     '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Log Location</label>' +
                     '<input type="text" id="cfg_log_location" value="' + escapeHtml(s.log_location||'') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
                     '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Path to the log file</div></div>' +
-                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Override Java Version</label>' +
-                    '<select id="cfg_java_override" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                    adminOnly(
+                        '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Override Java Version</label>' +
+                        '<select id="cfg_java_override" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
                     '<option value=""' + (s.java_override===''?' selected':'') + '>Do Not Override</option>' +
                     '<option value="8"' + (s.java_override==='8'?' selected':'') + '>Java 8</option>' +
                     '<option value="11"' + (s.java_override==='11'?' selected':'') + '>Java 11</option>' +
@@ -2219,13 +2226,16 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                     '<option value="21"' + (s.java_override==='21'?' selected':'') + '>Java 21</option>' +
                     '<option value="25"' + (s.java_override==='25'?' selected':'') + '>Java 25</option>' +
                     '</select>' +
-                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Override current Java version</div></div>' +
-                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Execution Command</label>' +
-                    '<input type="text" id="cfg_execution_command" value="' + (s.execution_command||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
-                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">What will be launched in a hidden terminal</div></div>' +
-                    '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Stop Command</label>' +
-                    '<input type="text" id="cfg_stop_command" value="' + (s.stop_command||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
-                    '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Command to send the program to stop it</div></div>' +
+                        '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Override current Java version</div></div>'
+                    ) +
+                    adminOnly(
+                        '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Execution Command</label>' +
+                        '<input type="text" id="cfg_execution_command" value="' + (s.execution_command||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                        '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Path to a script or jar inside the server directory</div></div>' +
+                        '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">Server Stop Command</label>' +
+                        '<input type="text" id="cfg_stop_command" value="' + (s.stop_command||'').replace(/"/g,'&quot;') + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
+                        '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.25rem;">Line sent to the server to stop it</div></div>'
+                    ) +
 
                     '<div><label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:0.25rem;">GB Reserved for Server</label>' +
                     '<input type="number" id="cfg_memory" value="' + (parseInt((s.memory||'2G').replace('G',''))||2) + '" style="width:100%;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:4px;">' +
@@ -2258,11 +2268,14 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
         async function saveServerConfig() {
             const body = {
                 name: document.getElementById('cfg_name').value,
-                directory: document.getElementById('cfg_directory').value,
                 log_location: document.getElementById('cfg_log_location').value,
-                java_override: document.getElementById('cfg_java_override').value,
-                execution_command: document.getElementById('cfg_execution_command').value,
-                stop_command: document.getElementById('cfg_stop_command').value,
+                // Admin-only: sent only when the fields were actually shown.
+                ...(localStorage.getItem('permission') === 'admin' ? {
+                    directory: document.getElementById('cfg_directory').value,
+                    java_override: document.getElementById('cfg_java_override').value,
+                    execution_command: document.getElementById('cfg_execution_command').value,
+                    stop_command: document.getElementById('cfg_stop_command').value,
+                } : {}),
                 autostart_delay: (document.getElementById('cfg_autostart_delay') ? parseInt(document.getElementById('cfg_autostart_delay').value) : 0) || 0,
                 server_ip: document.getElementById('cfg_server_ip').value,
                 server_port: document.getElementById('cfg_server_port').value,
@@ -2687,6 +2700,43 @@ fn is_safe_relative_path(p: &str) -> bool {
         return false;
     }
     !p.split(['/', '\\']).any(|c| c == "." || c == "..")
+}
+
+/// True when `dir` resolves to somewhere inside ./servers. The server
+/// directory is the sandbox root for every file API, so anything outside it
+/// would let a caller read or write the rest of the filesystem.
+fn server_directory_is_valid(dir: &str) -> bool {
+    let Ok(root) = std::fs::canonicalize("./servers") else {
+        return false;
+    };
+    let Ok(candidate) = std::fs::canonicalize(dir) else {
+        return false;
+    };
+    candidate.starts_with(&root)
+}
+
+/// execution_command is a PATH, not a command line. Arguments would silently
+/// fail to exec, so reject them with a clear error instead.
+fn is_safe_execution_target(p: &str) -> bool {
+    is_safe_relative_path(p) && !p.chars().any(|c| c.is_whitespace())
+}
+
+/// Recursive copy including dotfiles. Replaces `sh -c "cp -r '<src>'/* ..."`,
+/// which was injectable through a quote in a backup directory name.
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn is_process_running(pid: i32) -> bool {
@@ -4093,6 +4143,12 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
         let Some(config) = servers.get_mut(server_id) else {
             return Err((404, "Server not found".to_string()));
         };
+        // Never clobber a live process: the launch below SIGKILLs whatever pid
+        // is in server.pid, so starting twice (or restarting while the old
+        // process is still saving) would destroy the world.
+        if matches!(config.status, ServerStatus::Starting | ServerStatus::Running | ServerStatus::Stopping) {
+            return Err((409, "Server is already running or changing state".to_string()));
+        }
         config.status = ServerStatus::Starting;
         (
             config.directory.to_string_lossy().to_string(),
@@ -4173,17 +4229,11 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
                     .and_then(|s| s.split('.').next())
                     .and_then(|s| s.parse::<u64>().ok())
             });
-        let mc_ver = mc_version.split('.').next().and_then(|s| s.parse::<u64>().ok());
-        if let (Some(jv), Some(mv)) = (java_version, mc_ver) {
-            let required = match mv {
-                1..=12 => 8,
-                13..=16 => 11,
-                17..=20 => 17,
-                21..=25 => 21,
-                _ => 25,
-            };
+        if let Some(jv) = java_version {
+            // mc_version like "1.20.4" must not be read as major version 1.
+            let required: u64 = default_java_for_mc_version(&mc_version).parse().unwrap_or(21);
             if jv < required {
-                eprintln!("WARNING: Minecraft {} needs Java {} but found Java {}", mv, required, jv);
+                eprintln!("WARNING: Minecraft {} needs Java {} but found Java {}", mc_version, required, jv);
             }
         }
         let mut c = tokio::process::Command::new(&java);
@@ -4361,11 +4411,20 @@ async fn stop_server(
         let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
         match servers.get_mut(&server_id) {
             Some(config) => {
+                let alive = config.pid.map(is_process_running).unwrap_or(false);
+                // Nothing is running: report stopped instead of wedging the
+                // state machine in Stopping, which would make every later
+                // start/restart refused by the status guard.
+                if !alive && !matches!(config.status, ServerStatus::Starting | ServerStatus::Stopping) {
+                    config.status = ServerStatus::Stopped;
+                    config.pid = None;
+                    config.child = None;
+                    return HttpResponse::Ok().json(json!({"id": server_id, "status": "stopped"}));
+                }
                 config.status = ServerStatus::Stopping;
                 Some((
                     config.child.as_mut().and_then(|ch| ch.stdin.take()),
                     config.stop_command.clone(),
-                    config.directory.to_string_lossy().to_string(),
                     config.shutdown_timeout,
                     config.pid,
                 ))
@@ -4374,19 +4433,28 @@ async fn stop_server(
         }
     };
 
-    let Some((stdin_handle, stop_cmd, directory, shutdown_timeout, old_pid)) = prepared else {
+    let Some((stdin_handle, stop_cmd, shutdown_timeout, old_pid)) = prepared else {
         return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
     };
 
-    // ---- no lock held: talk to the process (awaits + subprocesses) ----
-    let dir = std::fs::canonicalize(&directory)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or(directory);
+    // ---- no lock held: talk to the process (awaits) ----
 
-    if stop_cmd.is_empty() || stop_cmd == "stop" {
+    // The stop command is a single line on the server's stdin - never run
+    // through a shell. Only the first line is used, so a newline cannot inject
+    // a second command.
+    let mut stop_line = if stop_cmd.is_empty() { "stop".to_string() } else { stop_cmd };
+    if let Some(i) = stop_line.find('\n') {
+        stop_line.truncate(i);
+    }
+    stop_line = stop_line.trim().to_string();
+    if stop_line.is_empty() {
+        stop_line = "stop".to_string();
+    }
+
+    {
         if let Some(mut stdin) = stdin_handle {
             use tokio::io::AsyncWriteExt;
-            let _ = stdin.write_all(b"stop\n").await;
+            let _ = stdin.write_all(format!("{}\n", stop_line).as_bytes()).await;
             let _ = stdin.flush().await;
             // hand the handle back for the next stop
             let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
@@ -4412,12 +4480,6 @@ async fn stop_server(
                 }
             }
         });
-    } else {
-        // Run custom stop command
-        let _ = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!("cd {} && {}", dir, stop_cmd))
-            .output();
     }
 
     HttpResponse::Ok().json(json!({
@@ -4433,10 +4495,36 @@ async fn restart_server(
     // Delegate rather than duplicating the stop/start locking logic: both
     // handlers now take only short critical sections.
     let server_id = path.into_inner();
+    // How long this server may take to shut down, so the wait below can time out.
+    let shutdown_timeout = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        servers.get(&server_id).map(|s| s.shutdown_timeout).unwrap_or(10) as u64
+    };
+
     let stopped = stop_server(data.clone(), web::Path::from(server_id.clone())).await;
     if !stopped.status().is_success() {
         return stopped;
     }
+
+    // stop_server returns as soon as the stop line is written; the process may
+    // still be saving chunks. Starting now would SIGKILL it mid-save, so wait
+    // for it to actually go away (or time out) before launching.
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(shutdown_timeout.saturating_add(15).max(20));
+    loop {
+        {
+            let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+            match servers.get(&server_id).map(|s| s.status) {
+                Some(ServerStatus::Stopped) | Some(ServerStatus::Error) | None => break,
+                _ => {}
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+
     start_server(data, web::Path::from(server_id)).await
 }
 
@@ -6855,6 +6943,9 @@ async fn get_console_output(data: web::Data<AppState>, path: web::Path<String>) 
         return HttpResponse::Ok().json(json!({"output": buf_output}));
     }
 
+    if !is_safe_relative_path(&log_location) {
+        return HttpResponse::BadRequest().json(json!({"error": "Invalid log location"}));
+    }
     let log_path = format!("{}/{}", dir, log_location);
     // Read last 100 lines efficiently (seek from end for large files)
     let tail = if let Ok(metadata) = std::fs::metadata(&log_path) {
@@ -7412,16 +7503,41 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
             let memory_changed = req.get("memory").and_then(|v| v.as_str()).map(|v| v != s.memory).unwrap_or(false);
             let java_changed = req.get("java_override").and_then(|v| v.as_str()).map(|v| v != s.java_override).unwrap_or(false);
             if let Some(v) = req.get("name").and_then(|v| v.as_str()) { s.name = v.to_string(); }
-            if let Some(v) = req.get("directory").and_then(|v| v.as_str()) { s.directory = std::path::PathBuf::from(v); }
-            if let Some(v) = req.get("log_location").and_then(|v| v.as_str()) { s.log_location = v.to_string(); }
+            // The directory is the file API's sandbox root: pointing it outside
+            // ./servers would expose the whole filesystem to anyone who can edit
+            // server config. Admin-only and pinned inside ./servers.
+            if let Some(v) = req.get("directory").and_then(|v| v.as_str()) {
+                if !caller_is_admin {
+                    return HttpResponse::Forbidden().json(json!({"error": "Only an admin may change the server directory"}));
+                }
+                if !server_directory_is_valid(v) {
+                    return HttpResponse::BadRequest().json(json!({"error": "Server directory must resolve to inside ./servers"}));
+                }
+                s.directory = std::path::PathBuf::from(v);
+            }
+            // Joined onto the server directory when reading logs, so it must not
+            // be able to climb out of it.
+            if let Some(v) = req.get("log_location").and_then(|v| v.as_str()) {
+                if !is_safe_relative_path(v) {
+                    return HttpResponse::BadRequest().json(json!({"error": "Invalid log location"}));
+                }
+                s.log_location = v.to_string();
+            }
             // These choose which binary/script the manager execs, so they are
             // admin-only: a `user` setting them would be arbitrary code
             // execution as the service account.
             if caller_is_admin {
                 if let Some(v) = req.get("java_override").and_then(|v| v.as_str()) { s.java_override = v.to_string(); }
-                if let Some(v) = req.get("execution_command").and_then(|v| v.as_str()) { s.execution_command = v.to_string(); }
+                if let Some(v) = req.get("execution_command").and_then(|v| v.as_str()) {
+                    if !is_safe_execution_target(v) {
+                        return HttpResponse::BadRequest().json(json!({
+                            "error": "execution_command must be a path to a script or jar inside the server directory, with no arguments"
+                        }));
+                    }
+                    s.execution_command = v.to_string();
+                }
+                if let Some(v) = req.get("stop_command").and_then(|v| v.as_str()) { s.stop_command = v.to_string(); }
             }
-            if let Some(v) = req.get("stop_command").and_then(|v| v.as_str()) { s.stop_command = v.to_string(); }
             if let Some(v) = req.get("autostart_delay").and_then(|v| v.as_i64()) { s.autostart_delay = v as i32; }
             if let Some(v) = req.get("server_ip").and_then(|v| v.as_str()) { s.server_ip = v.to_string(); }
             if let Some(v) = req.get("server_port").and_then(|v| v.as_str()) { s.server_port = v.to_string(); }
@@ -7996,12 +8112,7 @@ async fn restore_backup(data: web::Data<AppState>, path: web::Path<(String, Stri
                 })()
             } else if backup_path.is_dir() {
                 // Restore from directory
-                let cmd = format!("cp -r '{}'/* '{}/' 2>&1", backup_path.display(), server_dir.display());
-                match std::process::Command::new("sh").arg("-c").arg(&cmd).output() {
-                    Ok(out) if out.status.success() => Ok(()),
-                    Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
-                    Err(e) => Err(e.to_string()),
-                }
+                copy_dir_all(&backup_path, &server_dir).map_err(|e| e.to_string())
             } else {
                 Err("Unknown backup format".to_string())
             };
@@ -8601,6 +8712,47 @@ mod tests {
         assert!(!is_safe_relative_path(".."));
         assert!(!is_safe_relative_path("/etc/passwd"));
         assert!(!is_safe_relative_path(""));
+    }
+
+    #[test]
+    fn server_directories_stay_under_servers() {
+        std::fs::create_dir_all("./servers/anything").unwrap();
+        // canonicalize() resolves symlinks, so the directory must exist
+        assert!(server_directory_is_valid("./servers"));
+        assert!(server_directory_is_valid("./servers/anything"));
+        assert!(server_directory_is_valid("./servers/../servers"));
+        assert!(!server_directory_is_valid("."));
+        assert!(!server_directory_is_valid("/"));
+        assert!(!server_directory_is_valid("/tmp"));
+        assert!(!server_directory_is_valid("./servers/../../etc"));
+        let _ = std::fs::remove_dir_all("./servers/anything");
+    }
+
+    #[test]
+    fn execution_targets_reject_arguments() {
+        assert!(is_safe_execution_target("start.sh"));
+        assert!(is_safe_execution_target("run.sh"));
+        assert!(!is_safe_execution_target("./start.sh nogui"));
+        assert!(!is_safe_execution_target("java -jar server.jar nogui"));
+        assert!(!is_safe_execution_target("../x/start.sh"));
+    }
+
+    #[test]
+    fn copy_dir_all_includes_dotfiles() {
+        let base = std::env::temp_dir().join(format!("mcm-copy-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        std::fs::write(src.join(".hidden"), "h").unwrap();
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub").join("b.txt"), "b").unwrap();
+        copy_dir_all(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(dst.join(".hidden")).unwrap(), "h");
+        assert_eq!(std::fs::read_to_string(dst.join("sub").join("b.txt")).unwrap(), "b");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
