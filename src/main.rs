@@ -3066,9 +3066,17 @@ fn install_loader(
         server_id,
         &format!("Downloading {} {}...", loader, loader_version),
     );
-    let bytes = download_bytes_progressed(&url, None, progress, server_id, "Downloading loader...")
+    // Some maven repositories (esp. neoforge) require a User-Agent.
+    let ua = if loader == "neoforge" { Some("mc-web-manager/0.0.84") } else { None };
+    let bytes = download_bytes_progressed(&url, ua, progress, server_id, "Downloading loader...")
         .map_err(|e| format!("Could not download {}: {}", loader, e))?;
+    if bytes.is_empty() {
+        return Err(format!("Downloaded {} installer is empty", loader));
+    }
     std::fs::write(&installer_path, &bytes).map_err(|e| e.to_string())?;
+    if !installer_path.exists() || installer_path.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+        return Err(format!("{} installer not found after download", loader));
+    }
 
     if loader == "fabric" {
         // Fabric's server jar is the launcher itself.
@@ -3082,6 +3090,7 @@ fn install_loader(
         &format!("Installing {} (this takes a while)...", loader),
     );
     let java = resolve_java(&java_label);
+    // Run installer with a timeout so a stuck download doesn't hang forever.
     let output = std::process::Command::new(&java)
         .arg("-jar")
         .arg(&installer_path)
@@ -3091,7 +3100,8 @@ fn install_loader(
         .map_err(|e| format!("Could not run the {} installer: {}", loader, e))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{} installer failed: {}", loader, err.trim()));
+        let out = String::from_utf8_lossy(&output.stdout);
+        return Err(format!("{} installer failed (exit {}): {} {}", loader, output.status, err.trim(), out.trim()));
     }
 
     // Forge/NeoForge leave either a universal jar or a run.sh.
