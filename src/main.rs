@@ -16,9 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::collections::HashMap;
 use uuid::Uuid;
-use std::fs;
-use std::io::Read;
-use zip::ZipArchive;
 use sha2::{Digest, Sha256};
 
 
@@ -2813,13 +2810,28 @@ impl CurseForgeAPI {
         let text = response.into_string().map_err(|e| format!("Read error: {}", e))?;
         let data: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| format!("JSON parse error: {}", e))?;
-        let download_url = data.get("data")
-            .and_then(|d| d.get("downloadUrl"))
-            .and_then(|u| u.as_str())
-            .ok_or("No download URL found")?;
+        // CurseForge returns `downloadUrl: null` for a lot of files. The CDN
+        // path is derived from the file id, so fall back to it instead of
+        // failing the whole install.
+        let file_data = data.get("data").ok_or("Malformed file metadata")?;
+        let download_url = match file_data.get("downloadUrl").and_then(|u| u.as_str()) {
+            Some(u) if !u.is_empty() => u.to_string(),
+            _ => {
+                let file_name = file_data
+                    .get("fileName")
+                    .and_then(|n| n.as_str())
+                    .ok_or("No download URL found")?;
+                format!(
+                    "https://edge.forgecdn.net/files/{}/{}/{}",
+                    file_id / 1000,
+                    file_id % 1000,
+                    url_encode_segment(file_name)
+                )
+            }
+        };
 
         // Download the file
-        download_bytes_progressed(download_url, None, map, server_id, label)
+        download_bytes_progressed(&download_url, None, map, server_id, label)
     }
 }
 
@@ -2919,126 +2931,301 @@ fn download_bytes_progressed(
     Ok(buf)
 }
 
-pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, server_id: &str, progress: &ProgressMap) -> Result<(String, i32), String> {
+/// Percent-encode one path segment (CurseForge CDN URLs need the file name escaped).
+fn url_encode_segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// The `manifest.json` inside a CurseForge modpack zip.
+struct CfManifest {
+    mc_version: String,
+    loader: String,
+    loader_version: String,
+    /// (projectID, fileID) for every required mod.
+    files: Vec<(i32, i32)>,
+}
+
+fn parse_cf_manifest(json: &serde_json::Value) -> Option<CfManifest> {
+    let mc = json.get("minecraft")?;
+    let mc_version = mc.get("version")?.as_str()?.to_string();
+    let loaders = mc.get("modLoaders")?.as_array()?;
+    let primary = loaders
+        .iter()
+        .find(|l| l.get("primary").and_then(|p| p.as_bool()).unwrap_or(false))
+        .or_else(|| loaders.first())?;
+    // ids look like "neoforge-21.1.256", "forge-47.4.18", "fabric-0.16.9"
+    let id = primary.get("id")?.as_str()?;
+    let (loader, loader_version) = id.split_once('-')?;
+    let files = json
+        .get("files")?
+        .as_array()?
+        .iter()
+        .filter(|f| f.get("required").and_then(|r| r.as_bool()).unwrap_or(true))
+        .filter_map(|f| {
+            Some((
+                f.get("projectID")?.as_i64()? as i32,
+                f.get("fileID")?.as_i64()? as i32,
+            ))
+        })
+        .collect();
+    Some(CfManifest {
+        mc_version,
+        loader: loader.to_string(),
+        loader_version: loader_version.to_string(),
+        files,
+    })
+}
+
+/// Extract a zip without letting entries escape `dest` (path traversal) and
+/// without unpacking a zip bomb.
+fn extract_zip_safely(bytes: &[u8], dest: &str) -> Result<(), String> {
+    let cursor = std::io::Cursor::new(bytes);
+    let mut zip = zip::ZipArchive::new(cursor).map_err(|e| format!("Zip error: {}", e))?;
+    let dest_path = std::path::Path::new(dest);
+    let mut total: u64 = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| format!("Zip error: {}", e))?;
+        let name = entry.name().to_string();
+        let Some(out_path) = safe_resolve_path(dest_path, &name) else {
+            return Err(format!("Unsafe path in archive: {}", name));
+        };
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        total = total.saturating_add(entry.size());
+        if total > 1024 * 1024 * 1024 {
+            return Err("Archive is too large (over 1 GB uncompressed)".to_string());
+        }
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Download and run the installer for `loader`, then write a start script that
+/// launches whatever the installer produced.
+fn install_loader(
+    loader: &str,
+    loader_version: &str,
+    mc_version: &str,
+    server_dir: &str,
+    memory: &str,
+    progress: &ProgressMap,
+    server_id: &str,
+) -> Result<(), String> {
+    let mem = if memory.is_empty() { "2G" } else { memory };
+    let java_label = default_java_for_mc_version(mc_version);
+    // current_dir() below changes how a relative path resolves, so use an
+    // absolute one for the installer jar.
+    let abs_dir = std::fs::canonicalize(server_dir)
+        .unwrap_or_else(|_| std::path::PathBuf::from(server_dir));
+    let installer_path = abs_dir.join(format!("{}-installer.jar", loader));
+
+    let url = match loader {
+        "forge" => format!(
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/{mc}-{ver}/forge-{mc}-{ver}-installer.jar",
+            mc = mc_version, ver = loader_version
+        ),
+        "neoforge" => format!(
+            "https://maven.neoforged.net/releases/net/neoforged/neoforge/{ver}/neoforge-{ver}-installer.jar",
+            ver = loader_version
+        ),
+        "fabric" => {
+            // The Fabric meta API hands back the server launcher jar URL.
+            let meta = format!(
+                "https://meta.fabricmc.net/v2/versions/loader/{}/{}",
+                mc_version, loader_version
+            );
+            let resp = ureq::get(&meta).call().map_err(|e| format!("Fabric meta error: {}", e))?;
+            let text = resp.into_string().map_err(|e| e.to_string())?;
+            let json: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            json.get("url")
+                .and_then(|u| u.as_str())
+                .ok_or("Fabric meta returned no URL")?
+                .to_string()
+        }
+        other => return Err(format!("Unsupported loader: {}", other)),
+    };
+
+    prog_set(
+        progress,
+        server_id,
+        &format!("Downloading {} {}...", loader, loader_version),
+    );
+    let bytes = download_bytes_progressed(&url, None, progress, server_id, "Downloading loader...")
+        .map_err(|e| format!("Could not download {}: {}", loader, e))?;
+    std::fs::write(&installer_path, &bytes).map_err(|e| e.to_string())?;
+
+    if loader == "fabric" {
+        // Fabric's server jar is the launcher itself.
+        write_start_script(std::path::Path::new(server_dir), "fabric-server-launcher.jar", mem, &java_label);
+        return Ok(());
+    }
+
+    prog_set(
+        progress,
+        server_id,
+        &format!("Installing {} (this takes a while)...", loader),
+    );
+    let java = resolve_java(&java_label);
+    let output = std::process::Command::new(&java)
+        .arg("-jar")
+        .arg(&installer_path)
+        .arg("--installServer")
+        .current_dir(&abs_dir)
+        .output()
+        .map_err(|e| format!("Could not run the {} installer: {}", loader, e))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("{} installer failed: {}", loader, err.trim()));
+    }
+
+    // Forge/NeoForge leave either a universal jar or a run.sh.
+    let entries: Vec<String> = std::fs::read_dir(&abs_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let jar = entries
+        .iter()
+        .find(|n| n.ends_with(".jar") && n.starts_with(loader) && !n.contains("installer"))
+        .cloned();
+    let target = match jar {
+        Some(j) => j,
+        None => return Err(format!("{} installer produced no server jar", loader)),
+    };
+    write_start_script(std::path::Path::new(server_dir), &target, mem, &java_label);
+    Ok(())
+}
+
+pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, server_id: &str, memory: &str, progress: &ProgressMap) -> Result<(String, i32), String> {
     prog_set(progress, server_id, "Fetching modpack info...");
     let files_data = cf.get_modpack_files(modpack_id, 10, 0)?;
 
-    let file_info = files_data.get("data")
+    let file_info = files_data
+        .get("data")
         .and_then(|d| d.get(0))
-        .ok_or("No files found")?;
+        .ok_or("No files found for this modpack")?;
 
-    let file_id = file_info.get("id")
+    let file_id = file_info
+        .get("id")
         .and_then(|id| id.as_i64())
         .ok_or("No file ID")? as i32;
 
-    // Prefer server pack if available
-    let server_pack_id = file_info.get("serverPackFileId")
-        .and_then(|id| id.as_i64())
-        .map(|id| id as i32);
-
-    let download_file_id = server_pack_id.unwrap_or(file_id);
-
-    let file_name = file_info.get("fileName")
-        .and_then(|n| n.as_str())
-        .unwrap_or("modpack.zip")
-        .to_string();
-
-    let display_name = file_info.get("displayName")
+    let display_name = file_info
+        .get("displayName")
         .and_then(|n| n.as_str())
         .unwrap_or("Unknown")
         .to_string();
 
-    let file_data = cf.download_file_progressed(
-        modpack_id,
-        download_file_id,
-        progress,
-        server_id,
-        "Downloading modpack...",
-    )?;
+    // Prefer the author's server pack: it already contains a working server.
+    let server_pack_id = file_info
+        .get("serverPackFileId")
+        .and_then(|id| id.as_i64())
+        .map(|id| id as i32);
+    let download_file_id = server_pack_id.unwrap_or(file_id);
 
-    prog_set(progress, server_id, "Extracting modpack...");
-    let zip_path = format!("{}/{}", server_dir, file_name);
-    fs::write(&zip_path, &file_data)
-        .map_err(|e| format!("Write error: {}", e))?;
-
-    let cursor = std::io::Cursor::new(&file_data);
-    let mut zip = ZipArchive::new(cursor)
-        .map_err(|e| format!("Zip error: {}", e))?;
-    zip.extract(server_dir)
-        .map_err(|e| format!("Extract error: {}", e))?;
-
-    // Write eula.txt
-    let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
-
-    prog_set(progress, server_id, "Installing Forge (this may take a while)...");
-    // Try to download and install Forge for Minecraft 1.12.2
-    let forge_version = "1.12.2-14.23.5.2854";
-    let forge_installer_url = format!(
-        "https://maven.minecraftforge.net/net/minecraftforge/forge/{}/forge-{}-installer.jar",
-        forge_version, forge_version
-    );
-    let forge_installed = match ureq::get(&forge_installer_url).call() {
-        Ok(resp) => {
-            let mut reader = resp.into_reader();
-            let mut buf = Vec::new();
-            if reader.read_to_end(&mut buf).is_ok() {
-                let installer_path = format!("{}/forge-installer.jar", server_dir);
-                if std::fs::write(&installer_path, &buf).is_ok() {
-                    // Run the installer
-                    let output = std::process::Command::new("java")
-                        .arg("-jar")
-                        .arg(&installer_path)
-                        .arg("--installServer")
-                        .current_dir(server_dir)
-                        .output();
-                    if output.map(|o| o.status.success()).unwrap_or(false) {
-                        // Find the forge universal jar
-                        let forge_jar = std::fs::read_dir(server_dir).ok()
-                            .and_then(|entries| entries.filter_map(|e| e.ok()).find(|e| {
-                                let name = e.file_name().to_string_lossy().to_string();
-                                name.starts_with("forge") && name.ends_with(".jar") && !name.contains("installer")
-                            }))
-                            .map(|e| e.file_name().to_string_lossy().to_string());
-                        if let Some(jar_name) = forge_jar {
-                            let java_path = resolve_java("8");
-                            let script = format!(
-                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec {} -Xmx2G -Xms2G -jar {} nogui\n",
-                                java_path, jar_name
-                            );
-                            let _ = std::fs::write(format!("{}/start.sh", server_dir), script);
-                            let _ = std::fs::set_permissions(
-                                std::path::PathBuf::from(format!("{}/start.sh", server_dir)),
-                                std::os::unix::fs::PermissionsExt::from_mode(0o755)
-                            );
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
-        Err(_) => false,
+    let pack_name = if download_file_id == file_id {
+        file_info
+            .get("fileName")
+            .and_then(|n| n.as_str())
+            .unwrap_or("modpack.zip")
+            .to_string()
+    } else {
+        format!("server-pack-{}.zip", download_file_id)
     };
 
-    if !forge_installed {
-        // Fallback: provide instructions
-        let start_script = format!("{}/start.sh", server_dir);
-        let script_content = "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\n# Forge not auto-installed.\n# Download Forge installer for Minecraft 1.12.2 from https://files.minecraftforge.net/\n# Run: java -jar forge-1.12.2-XXXX-installer.jar --installServer\n# Then update this script.\necho 'Forge not installed. Please install Forge first.'\n";
-        let _ = std::fs::write(&start_script, script_content);
-        let _ = std::fs::set_permissions(
-            std::path::PathBuf::from(&start_script),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755)
+    prog_set(progress, server_id, "Downloading modpack...");
+    let pack = cf
+        .download_file_progressed(
+            modpack_id,
+            download_file_id,
+            progress,
+            server_id,
+            "Downloading modpack...",
+        )
+        .map_err(|e| format!("Could not download the modpack: {}", e))?;
+
+    prog_set(progress, server_id, "Extracting modpack...");
+    let zip_path = format!("{}/{}", server_dir, pack_name);
+    std::fs::write(&zip_path, &pack).map_err(|e| format!("Write error: {}", e))?;
+    extract_zip_safely(&pack, server_dir)?;
+    let _ = std::fs::remove_file(&zip_path);
+
+    let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
+
+    // A server pack is ready to run as-is; a client pack needs the manifest.
+    let manifest = std::fs::read_to_string(format!("{}/manifest.json", server_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| parse_cf_manifest(&v));
+
+    let Some(m) = manifest else {
+        prog_set(progress, server_id, "Done!");
+        return Ok((display_name, download_file_id));
+    };
+
+    prog_set(
+        progress,
+        server_id,
+        &format!(
+            "Installing {} {} for Minecraft {}...",
+            m.loader, m.loader_version, m.mc_version
+        ),
+    );
+
+    std::fs::create_dir_all(format!("{}/mods", server_dir)).map_err(|e| e.to_string())?;
+    let total_mods = m.files.len();
+    for (i, (project_id, file_id)) in m.files.iter().enumerate() {
+        prog_set(
+            progress,
+            server_id,
+            &format!("Downloading mod {}/{}...", i + 1, total_mods),
         );
+        let jar = cf
+            .download_file_progressed(*project_id, *file_id, progress, server_id, "Downloading mod...")
+            .map_err(|e| format!("Could not download mod {}: {}", project_id, e))?;
+        let name = format!("mod-{}-{}.jar", project_id, file_id);
+        std::fs::write(format!("{}/mods/{}", server_dir, name), &jar)
+            .map_err(|e| format!("Could not write mod {}: {}", name, e))?;
     }
 
+    // overrides/ holds config, scripts and other server-side files.
+    let overrides = format!("{}/overrides", server_dir);
+    if std::path::Path::new(&overrides).is_dir() {
+        copy_dir_all(std::path::Path::new(&overrides), std::path::Path::new(server_dir))
+            .map_err(|e| format!("Could not copy overrides: {}", e))?;
+    }
+
+    install_loader(
+        &m.loader,
+        &m.loader_version,
+        &m.mc_version,
+        server_dir,
+        memory,
+        progress,
+        server_id,
+    )?;
+
     prog_set(progress, server_id, "Done!");
+    eprintln!(
+        "[curseforge] {} installed: {} {} / mc {}",
+        server_id, m.loader, m.loader_version, m.mc_version
+    );
     Ok((display_name, download_file_id))
 }
 
@@ -3191,9 +3378,9 @@ pub async fn create_server(
 
         std::thread::spawn(move || {
             let cf = CurseForgeAPI::new(data_clone.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
-            let (version, installed_file_id) = match install_modpack(&cf, modpack_id_val, &server_dir_clone, &server_id_clone, &data_clone.creation_progress) {
+            let (version, installed_file_id, install_failed) = match install_modpack(&cf, modpack_id_val, &server_dir_clone, &server_id_clone, &memory_clone, &data_clone.creation_progress) {
                 Ok((display_name, file_id)) => {
-                    (format!("curseforge-{}", display_name), Some(file_id))
+                    (format!("curseforge-{}", display_name), Some(file_id), false)
                 }
                 Err(e) => {
                     eprintln!("CurseForge install error: {}", e);
@@ -3203,7 +3390,7 @@ pub async fn create_server(
                         en.text = format!("Error: {}", e);
                         en.done = true;
                     }
-                    ("1.20.1".to_string(), None)
+                    ("curseforge".to_string(), None, true)
                 }
             };
 
@@ -3250,7 +3437,7 @@ pub async fn create_server(
                 servers.insert(server_id_clone.clone(), config);
                 let _ = save_servers_to_disk(&servers);
             }
-            {
+            if !install_failed {
                 let mut p = data_clone.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
                 let e = p.entry(server_id_clone.clone()).or_default();
                 e.text = "Done!".to_string();
@@ -5457,7 +5644,7 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
 // ============ Manager self-update ============
 
 /// Bump this on every release. Must match the release tag (e.g. "v0.0.81").
-const MANAGER_VERSION: &str = "0.0.83";
+const MANAGER_VERSION: &str = "0.0.84";
 /// GitHub repository that publishes the manager's own releases. Used when no
 /// explicit update manifest is configured.
 const MANAGER_REPO: &str = "nejc-kete/minecraft-server-manager";
