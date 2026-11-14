@@ -3,7 +3,7 @@ mod frontend;
 use models::*;
 use frontend::*;
 
-use actix_web::{web, App, HttpResponse, HttpServer, Responder};
+use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer, Responder};
 use actix_web::body::BoxBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse};
 use actix_web::middleware::{from_fn, Next};
@@ -2672,77 +2672,6 @@ async fn server_detail_page(
 }
 
 
-// ============ WebSocket Terminal ============
-
-use actix::{Actor, StreamHandler, AsyncContext, ActorContext};
-use actix_web::HttpRequest;
-use actix_web_actors::ws;
-
-struct TerminalWs {
-    server_id: String,
-    data: web::Data<AppState>,
-    last_output: String,
-}
-
-impl Actor for TerminalWs {
-    type Context = ws::WebsocketContext<Self>;
-
-    fn started(&mut self, ctx: &mut Self::Context) {
-        // Start periodic log streaming
-        ctx.run_interval(std::time::Duration::from_secs(1), |act, ctx| {
-            let servers = act.data.servers.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = servers.get(&act.server_id) {
-                let log_path = format!("{}/{}", s.directory.to_string_lossy(), s.log_location);
-                drop(servers);
-                if let Ok(content) = std::fs::read_to_string(&log_path) {
-                    let lines: Vec<&str> = content.lines().collect();
-                    let start = if lines.len() > 50 { lines.len() - 50 } else { 0 };
-                    let output = lines[start..].join("\n");
-                    if output != act.last_output {
-                        ctx.text(output.clone());
-                        act.last_output = output;
-                    }
-                }
-            } else {
-                drop(servers);
-            }
-        });
-    }
-}
-
-impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for TerminalWs {
-    fn handle(&mut self, msg: Result<ws::Message, ws::ProtocolError>, ctx: &mut Self::Context) {
-        match msg {
-            Ok(ws::Message::Ping(msg)) => ctx.pong(&msg),
-            Ok(ws::Message::Text(text)) => {
-                // Commands are now sent via HTTP /servers/{id}/cmd endpoint
-                let _ = text;
-            }
-            Ok(ws::Message::Binary(bin)) => ctx.binary(bin),
-            Ok(ws::Message::Close(reason)) => {
-                ctx.close(reason);
-                ctx.stop();
-            }
-            _ => (),
-        }
-    }
-}
-
-async fn ws_terminal(
-    req: HttpRequest,
-    stream: web::Payload,
-    path: web::Path<String>,
-    data: web::Data<AppState>,
-) -> Result<HttpResponse, actix_web::Error> {
-    let server_id = path.into_inner();
-    let actor = TerminalWs {
-        server_id,
-        data,
-        last_output: String::new(),
-    };
-    ws::start(actor, &req, stream)
-}
-
 
 pub fn is_process_running(pid: i32) -> bool {
     match std::process::Command::new("kill").arg("-0").arg(pid.to_string()).output() {
@@ -4187,7 +4116,10 @@ async fn start_server(
             "status": "running",
             "pid": pid
         })),
-        Err((status, msg)) => HttpResponse::build(actix_web::http::StatusCode::from_u16(status).unwrap())
+        Err((status, msg)) => HttpResponse::build(
+            actix_web::http::StatusCode::from_u16(status)
+                .unwrap_or(actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
+        )
             .json(json!({"error": msg})),
     }
 }
@@ -4668,10 +4600,26 @@ async fn main() -> std::io::Result<()> {
                 web::JsonConfig::default()
                     .limit(1024 * 1024)
                     .error_handler(|err, _req| {
+                        // JsonPayloadError covers size AND deserialization AND
+                        // content-type failures. Reporting every one as "too large"
+                        // sent anyone with a missing field down the wrong path.
+                        let (status, msg) = match &err {
+                            actix_web::error::JsonPayloadError::Overflow { .. } => (
+                                actix_web::http::StatusCode::PAYLOAD_TOO_LARGE,
+                                "Request body too large (max 1 MB)".to_string(),
+                            ),
+                            actix_web::error::JsonPayloadError::ContentType => (
+                                actix_web::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                                "Content-Type must be application/json".to_string(),
+                            ),
+                            other => (
+                                actix_web::http::StatusCode::BAD_REQUEST,
+                                format!("Invalid request body: {}", other),
+                            ),
+                        };
                         actix_web::error::InternalError::from_response(
                             err,
-                            HttpResponse::PayloadTooLarge()
-                                .json(json!({"error": "Request body too large (max 1 MB)"})),
+                            HttpResponse::build(status).json(json!({"error": msg})),
                         )
                         .into()
                     }),
@@ -4701,7 +4649,6 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/players", web::post().to(modify_players))
             .route("/servers/{id}/cmd", web::post().to(send_server_command))
             .route("/servers/{id}/console", web::get().to(get_console_output))
-            .route("/ws/terminal/{id}", web::get().to(ws_terminal))
             .route("/servers/{id}/update", web::post().to(update_server))
             .route("/servers/{id}/update/check", web::get().to(check_modpack_update))
             .route("/servers/{id}/creation-progress", web::get().to(get_creation_progress))
@@ -4935,7 +4882,10 @@ async fn set_profile(req: HttpRequest, body: web::Json<serde_json::Value>) -> im
         None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
     };
     let display = body.get("display_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let state = match req.app_data::<web::Data<AppState>>() {
+        Some(s) => s,
+        None => return HttpResponse::InternalServerError().json(json!({"error": "Server not initialised"})),
+    };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     match users.get_mut(&username) {
         Some(u) => {
@@ -4956,7 +4906,10 @@ async fn set_own_password(req: HttpRequest, body: web::Json<serde_json::Value>) 
     if new.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
     }
-    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let state = match req.app_data::<web::Data<AppState>>() {
+        Some(s) => s,
+        None => return HttpResponse::InternalServerError().json(json!({"error": "Server not initialised"})),
+    };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     match users.get_mut(&username) {
         Some(u) => {
@@ -5110,7 +5063,10 @@ async fn set_user_password(req: HttpRequest, path: web::Path<String>, body: web:
     if new.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
     }
-    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let state = match req.app_data::<web::Data<AppState>>() {
+        Some(s) => s,
+        None => return HttpResponse::InternalServerError().json(json!({"error": "Server not initialised"})),
+    };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     match users.get_mut(&username) {
         Some(u) => {
@@ -5132,7 +5088,10 @@ async fn set_user_role(req: HttpRequest, path: web::Path<String>, body: web::Jso
     if !["admin", "user", "viewer"].contains(&perm.as_str()) {
         return HttpResponse::BadRequest().json(json!({"error": "Invalid role"}));
     }
-    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let state = match req.app_data::<web::Data<AppState>>() {
+        Some(s) => s,
+        None => return HttpResponse::InternalServerError().json(json!({"error": "Server not initialised"})),
+    };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     match users.get_mut(&username) {
         Some(u) => {
@@ -5157,7 +5116,10 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
     if username == actor {
         return HttpResponse::BadRequest().json(json!({"error": "You cannot delete your own account"}));
     }
-    let state = req.app_data::<web::Data<AppState>>().unwrap();
+    let state = match req.app_data::<web::Data<AppState>>() {
+        Some(s) => s,
+        None => return HttpResponse::InternalServerError().json(json!({"error": "Server not initialised"})),
+    };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     if users.remove(&username).is_some() {
         drop(users);

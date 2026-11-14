@@ -7,8 +7,6 @@ description = "Web manager for Minecraft servers: multi-user, CurseForge, lifecy
 
 [dependencies]
 actix-web = "4"
-actix-web-actors = "4"
-actix = "0.13"
 actix-cors = "0.7"
 actix-files = "0.6"
 actix-multipart = "0.6"
