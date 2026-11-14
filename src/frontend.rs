@@ -179,6 +179,50 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
 
 /// JS helpers shared by the dashboard and the server detail page.
 /// Defined once so a fix applies to both pages.
+pub const COMMON_CSS: &str = r##"        /* Toggle switch (genuine on/off settings) */
+        .toggle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 0.75rem; }
+        .toggle-grid .switch-row { margin-bottom: 0; }
+        @media (max-width: 768px) {
+            .toggle-grid { grid-template-columns: 1fr; }
+            .switch-row { font-size: 0.85rem; }
+        }
+        .switch-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            cursor: pointer;
+            margin-bottom: 0.75rem;
+            color: var(--text);
+            font-size: 0.9rem;
+            font-weight: 400;
+        }
+        .switch { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
+        .switch input { opacity: 0; width: 0; height: 0; margin: 0; }
+        .switch .slider {
+            position: absolute; inset: 0;
+            background: var(--bg-dark);
+            border: 1px solid var(--border);
+            border-radius: 24px;
+            cursor: pointer;
+        }
+        .switch .slider::before {
+            content: "";
+            position: absolute;
+            height: 18px; width: 18px;
+            left: 2px; top: 2px;
+            background: var(--text-muted);
+            border-radius: 50%;
+        }
+        .switch input:checked + .slider {
+            background: var(--accent-green);
+            border-color: var(--accent-green);
+        }
+        .switch input:checked + .slider::before { transform: translateX(20px); background: #fff; }
+        .switch input:focus-visible + .slider { outline: 2px solid var(--accent-green); outline-offset: 2px; }
+        .switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
+"##;
+
 pub const COMMON_JS: &str = r##"
 async function apiFetch(path, options = {}) {
             const res = await fetch(path, {
@@ -1101,6 +1145,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             border-color: var(--accent-green);
         }
 
+        __COMMON_CSS__
         /* Custom checkboxes (match app style) */
         input[type="checkbox"].server-select-checkbox,
         input[type="checkbox"]#selectAllServers {
@@ -1787,8 +1832,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                             </div>
                             <div id="mgrStatus" style="color:var(--text-muted);font-size:0.85rem;margin-bottom:0.5rem;">Loading...</div>
                             <div id="mgrSource" style="color:var(--text-muted);font-size:0.75rem;margin-bottom:1rem;"></div>
-                            <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;margin-bottom:0.75rem;">
-                                <input type="checkbox" id="mgrAutoStart"> <span>Auto Start (launch the manager on boot)</span>
+                            <label class="switch-row">
+                                <span>Auto Start (launch the manager on boot)</span>
+                                <span class="switch">
+                                    <input type="checkbox" id="mgrAutoStart">
+                                    <span class="slider"></span>
+                                </span>
                             </label>
                             <div id="mgrAutoStartState" style="font-size:0.75rem;color:var(--text-muted);margin:-0.4rem 0 0.75rem 1.5rem;">Checking systemd...</div>
                             <div style="margin-bottom:1rem;">
@@ -1803,8 +1852,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                                     <span>Off</span><span>1h</span><span>6h</span><span>24h</span><span>7d</span>
                                 </div>
                             </div>
-                            <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;margin-bottom:1rem;">
-                                <input type="checkbox" id="mgrAutoInstall"> <span>Auto install updates (restarts the service)</span>
+                            <label class="switch-row" style="margin-bottom:1rem;">
+                                <span>Auto install updates (restarts the service)</span>
+                                <span class="switch">
+                                    <input type="checkbox" id="mgrAutoInstall">
+                                    <span class="slider"></span>
+                                </span>
                             </label>
                             <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
                                 <button class="btn btn-primary" onclick="saveManagerConfig()">Save</button>
@@ -2717,8 +2770,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         </select>
                     </div>
                     <div id="createAutoUpdateField" style="margin-bottom:1rem;display:none;">
-                        <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
-                            <input type="checkbox" id="createAutoUpdate"> <span>Auto-update this modpack (CurseForge modpacks only)</span>
+                        <label class="switch-row">
+                            <span>Auto-update this modpack</span>
+                            <span class="switch">
+                                <input type="checkbox" id="createAutoUpdate">
+                                <span class="slider"></span>
+                            </span>
                         </label>
                     </div>
                     <div style="display:flex;gap:0.5rem;justify-content:flex-end;">

@@ -41,6 +41,7 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Server Details - Minepanel</title>
     <style>
+        __COMMON_CSS__
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         :root {
@@ -2245,10 +2246,10 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                     '</div>' +
                     '<div style="margin-top:1rem;padding:1rem;background:var(--bg-card);border-radius:8px;">' +
                     '<h4 style="margin-bottom:0.75rem;">Toggles</h4>' +
-                    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;">' +
-                    '<label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="cfg_auto_start" ' + (s.auto_start ? 'checked' : '') + '> <span>Server Auto Start</span></label>' +
-                    '<label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="cfg_crash_detection" ' + (s.crash_detection ? 'checked' : '') + '> <span>Server Crash Detection</span></label>' +
-                    '<label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="cfg_auto_update" ' + (s.auto_update ? 'checked' : '') + '> <span>Auto Update (CurseForge)</span></label>' +
+                    '<div class="toggle-grid">' +
+                    '<label class="switch-row"><span>Server Auto Start</span><span class="switch"><input type="checkbox" id="cfg_auto_start" ' + (s.auto_start ? 'checked' : '') + '><span class="slider"></span></span></label>' +
+                    '<label class="switch-row"><span>Server Crash Detection</span><span class="switch"><input type="checkbox" id="cfg_crash_detection" ' + (s.crash_detection ? 'checked' : '') + '><span class="slider"></span></span></label>' +
+                    '<label class="switch-row"><span>Auto Update (CurseForge)</span><span class="switch"><input type="checkbox" id="cfg_auto_update" ' + (s.auto_update ? 'checked' : '') + '><span class="slider"></span></span></label>' +
                     '</div></div>';
             } catch (e) { console.error('Failed to load config:', e); }
         }
@@ -2665,7 +2666,11 @@ async fn server_detail_page(
     if servers.contains_key(&server_id) {
         HttpResponse::Ok()
             .content_type("text/html")
-            .body(HTML_SERVER_DETAIL.replace("__COMMON_JS__", COMMON_JS))
+            .body(
+                HTML_SERVER_DETAIL
+                    .replace("__COMMON_JS__", COMMON_JS)
+                    .replace("__COMMON_CSS__", COMMON_CSS),
+            )
     } else {
         HttpResponse::NotFound().json(json!({"error": "Server not found"}))
     }
@@ -4646,7 +4651,11 @@ async fn main() -> std::io::Result<()> {
             .route("/", web::get().to(index))
             .route("/login", web::post().to(login_user))
             .route("/dashboard", web::get().to(|| async {
-                HttpResponse::Ok().content_type("text/html").body(HTML_DASHBOARD.replace("__COMMON_JS__", COMMON_JS))
+                HttpResponse::Ok().content_type("text/html").body(
+                    HTML_DASHBOARD
+                        .replace("__COMMON_JS__", COMMON_JS)
+                        .replace("__COMMON_CSS__", COMMON_CSS),
+                )
             }))
             .route("/server/{id}", web::get().to(server_detail_page))
             .route("/servers", web::get().to(list_servers))
