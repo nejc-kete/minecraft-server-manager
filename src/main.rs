@@ -7744,6 +7744,9 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
             if let Some(v) = req.get("remove_old_logs").and_then(|v| v.as_i64()) { s.remove_old_logs = v as i32; }
             if let Some(v) = req.get("auto_start").and_then(|v| v.as_bool()) { s.auto_start = v; }
             if let Some(v) = req.get("crash_detection").and_then(|v| v.as_bool()) { s.crash_detection = v; }
+            // CurseForge-specific fields
+            if let Some(v) = req.get("auto_update").and_then(|v| v.as_bool()) { s.auto_update = v; }
+            if let Some(v) = req.get("update_check_interval_minutes").and_then(|v| v.as_u64()) { s.update_check_interval_minutes = Some(v); }
             // A stored memory/java_override is useless if start.sh still has the
             // old values - regenerate it, but only when it is a script we generated
             // (a modpack's own start.sh must be left alone).
