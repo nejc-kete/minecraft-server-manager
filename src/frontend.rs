@@ -179,7 +179,13 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
 
 /// JS helpers shared by the dashboard and the server detail page.
 /// Defined once so a fix applies to both pages.
-pub const COMMON_CSS: &str = r##"        /* Toggle switch (genuine on/off settings) */
+pub const COMMON_CSS: &str = r##"        /* User menu (opened from the top bar profile block) */
+        .user-menu-item { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.55rem 0.6rem;
+            background: none; border: none; color: var(--text); font-size: 0.85rem; text-align: left;
+            border-radius: 6px; cursor: pointer; }
+        .user-menu-item:hover { background: var(--bg-dark); }
+
+        /* Toggle switch (genuine on/off settings) */
         .toggle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 0.75rem; }
         .toggle-grid .switch-row { margin-bottom: 0; }
         @media (max-width: 768px) {
@@ -264,8 +270,68 @@ function toggleMobileMenu() {
             }
         }
 
-function toggleUserMenu() {
-            // User menu placeholder
+function roleLabel(role) {
+            const r = (role || 'viewer').toLowerCase();
+            return r.charAt(0).toUpperCase() + r.slice(1);
+        }
+
+        function initUserBar() {
+            const uname = localStorage.getItem('username') || 'Admin';
+            const role = localStorage.getItem('permission') || 'viewer';
+            const av = document.getElementById('userAvatar');
+            if (av) av.textContent = uname.charAt(0).toUpperCase();
+            const nm = document.getElementById('userName');
+            if (nm) nm.textContent = uname;
+            const rl = document.getElementById('userRole');
+            if (rl) rl.textContent = roleLabel(role);
+            const wb = document.getElementById('welcomeUser');
+            if (wb) wb.textContent = uname;
+        }
+
+        function openProfileSettings() {
+            const m = document.getElementById('userMenu');
+            if (m) m.remove();
+            if (document.getElementById('section-settings') && typeof showSection === 'function') {
+                showSection('settings');
+                if (typeof switchSettingsTab === 'function') switchSettingsTab('profile');
+                if (typeof loadProfile === 'function') loadProfile();
+                window.location.hash = 'settings';
+            } else {
+                window.location.href = '/dashboard#settings';
+            }
+        }
+
+        function toggleUserMenu() {
+            const existing = document.getElementById('userMenu');
+            if (existing) { existing.remove(); return; }
+            const uname = localStorage.getItem('username') || 'Admin';
+            const role = localStorage.getItem('permission') || 'viewer';
+            const menu = document.createElement('div');
+            menu.id = 'userMenu';
+            menu.style.cssText = 'position:fixed;top:58px;right:1rem;z-index:1002;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;min-width:230px;box-shadow:0 12px 32px rgba(0,0,0,0.45);padding:0.75rem;';
+            menu.innerHTML =
+                '<div style="display:flex;align-items:center;gap:0.6rem;padding:0.25rem 0.25rem 0.6rem;border-bottom:1px solid var(--border);margin-bottom:0.5rem;">' +
+                '<div style="width:34px;height:34px;border-radius:50%;background:var(--accent-green);color:#000;display:flex;align-items:center;justify-content:center;font-weight:700;">' + escapeHtml(uname.charAt(0).toUpperCase()) + '</div>' +
+                '<div><div style="font-weight:600;font-size:0.9rem;">' + escapeHtml(uname) + '</div>' +
+                '<div style="color:var(--text-muted);font-size:0.75rem;">' + escapeHtml(roleLabel(role)) + '</div></div></div>' +
+                '<button class="user-menu-item" onclick="openProfileSettings()">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>Profile settings</button>' +
+                '<button class="user-menu-item" style="color:var(--accent-red);" onclick="logout()">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Log out</button>';
+            document.body.appendChild(menu);
+            const onDoc = (e) => {
+                if (!menu.contains(e.target) && !(e.target.closest && e.target.closest('.user-profile'))) {
+                    menu.remove();
+                    document.removeEventListener('click', onDoc);
+                }
+            };
+            setTimeout(() => document.addEventListener('click', onDoc), 0);
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initUserBar);
+        } else {
+            initUserBar();
         }
 
 function renderMobileServers() {
@@ -1603,11 +1669,11 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             <h1>Minepanel</h1>
         </div>
         <div class="top-bar-right">
-            <div class="user-profile" onclick="toggleUserMenu()">
-                <div class="user-avatar">A</div>
+            <div class="user-profile" id="userProfile" onclick="toggleUserMenu()">
+                <div class="user-avatar" id="userAvatar">A</div>
                 <div class="user-info">
-                    <div class="user-name">Admin</div>
-                    <div class="user-role">Administrator</div>
+                    <div class="user-name" id="userName">Admin</div>
+                    <div class="user-role" id="userRole">Administrator</div>
                 </div>
             </div>
         </div>
@@ -1657,7 +1723,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         <div id="section-dashboard" class="section" style="display:none;">
                 <div class="page-header">
                     <h1><svg class="grass-block" viewBox="0 0 24 24" fill="#4ade80"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>Dashboard</h1>
-                    <p class="welcome-msg">Welcome back, <span>admin</span></p>
+                    <p class="welcome-msg">Welcome back, <span id="welcomeUser">admin</span></p>
                 </div>
 
                 <div class="quick-stats">

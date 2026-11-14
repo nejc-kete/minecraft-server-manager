@@ -897,11 +897,11 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             <h1>Minepanel</h1>
         </div>
         <div class="top-bar-right">
-            <div class="user-profile" onclick="toggleUserMenu()">
-                <div class="user-avatar">A</div>
+            <div class="user-profile" id="userProfile" onclick="toggleUserMenu()">
+                <div class="user-avatar" id="userAvatar">A</div>
                 <div class="user-info">
-                    <div class="user-name">Admin</div>
-                    <div class="user-role">Administrator</div>
+                    <div class="user-name" id="userName">Admin</div>
+                    <div class="user-role" id="userRole">Administrator</div>
                 </div>
             </div>
         </div>
