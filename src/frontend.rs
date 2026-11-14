@@ -275,11 +275,23 @@ function roleLabel(role) {
             return r.charAt(0).toUpperCase() + r.slice(1);
         }
 
+        // Loads /avatars/<user> into `imgEl`; falls back to the letter span
+        // when the user has no picture (the endpoint 404s).
+        function setAvatarImage(imgEl, username) {
+            if (!imgEl) return;
+            imgEl.style.display = 'none';
+            const probe = new Image();
+            probe.onload = () => { imgEl.src = probe.src; imgEl.style.display = 'block'; };
+            probe.onerror = () => { imgEl.style.display = 'none'; };
+            probe.src = '/avatars/' + encodeURIComponent(username) + '?v=' + Date.now();
+        }
+
         function initUserBar() {
             const uname = localStorage.getItem('username') || 'Admin';
             const role = localStorage.getItem('permission') || 'viewer';
-            const av = document.getElementById('userAvatar');
-            if (av) av.textContent = uname.charAt(0).toUpperCase();
+            const letterEl = document.getElementById('userAvatarLetter');
+            if (letterEl) letterEl.textContent = uname.charAt(0).toUpperCase();
+            setAvatarImage(document.getElementById('userAvatarImg'), uname);
             const nm = document.getElementById('userName');
             if (nm) nm.textContent = uname;
             const rl = document.getElementById('userRole');
@@ -311,7 +323,9 @@ function roleLabel(role) {
             menu.style.cssText = 'position:fixed;top:58px;right:1rem;z-index:1002;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;min-width:230px;box-shadow:0 12px 32px rgba(0,0,0,0.45);padding:0.75rem;';
             menu.innerHTML =
                 '<div style="display:flex;align-items:center;gap:0.6rem;padding:0.25rem 0.25rem 0.6rem;border-bottom:1px solid var(--border);margin-bottom:0.5rem;">' +
-                '<div style="width:34px;height:34px;border-radius:50%;background:var(--accent-green);color:#000;display:flex;align-items:center;justify-content:center;font-weight:700;">' + escapeHtml(uname.charAt(0).toUpperCase()) + '</div>' +
+                '<div class="user-avatar" style="width:34px;height:34px;flex:none;background:var(--accent-green);color:#000;">' +
+                '<span>' + escapeHtml(uname.charAt(0).toUpperCase()) + '</span>' +
+                '<img id="userMenuAvatar" alt="" style="display:none;width:100%;height:100%;object-fit:cover;border-radius:50%;"></div>' +
                 '<div><div style="font-weight:600;font-size:0.9rem;">' + escapeHtml(uname) + '</div>' +
                 '<div style="color:var(--text-muted);font-size:0.75rem;">' + escapeHtml(roleLabel(role)) + '</div></div></div>' +
                 '<button class="user-menu-item" onclick="openProfileSettings()">' +
@@ -319,6 +333,7 @@ function roleLabel(role) {
                 '<button class="user-menu-item" style="color:var(--accent-red);" onclick="logout()">' +
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Log out</button>';
             document.body.appendChild(menu);
+            setAvatarImage(document.getElementById('userMenuAvatar'), uname);
             const onDoc = (e) => {
                 if (!menu.contains(e.target) && !(e.target.closest && e.target.closest('.user-profile'))) {
                     menu.remove();
@@ -1670,7 +1685,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         </div>
         <div class="top-bar-right">
             <div class="user-profile" id="userProfile" onclick="toggleUserMenu()">
-                <div class="user-avatar" id="userAvatar">A</div>
+                <div class="user-avatar" id="userAvatar"><span id="userAvatarLetter">A</span><img id="userAvatarImg" alt="" style="display:none;width:100%;height:100%;object-fit:cover;border-radius:50%;"></div>
                 <div class="user-info">
                     <div class="user-name" id="userName">Admin</div>
                     <div class="user-role" id="userRole">Administrator</div>
@@ -2104,6 +2119,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             if (res.ok && d.success) {
                 const img = document.getElementById('avatarPreview');
                 if (img) img.src = d.avatar_url;
+                initUserBar();
             } else {
                 alert('Upload failed: ' + (d.error || 'Unknown'));
             }

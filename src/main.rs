@@ -898,7 +898,7 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
         </div>
         <div class="top-bar-right">
             <div class="user-profile" id="userProfile" onclick="toggleUserMenu()">
-                <div class="user-avatar" id="userAvatar">A</div>
+                <div class="user-avatar" id="userAvatar"><span id="userAvatarLetter">A</span><img id="userAvatarImg" alt="" style="display:none;width:100%;height:100%;object-fit:cover;border-radius:50%;"></div>
                 <div class="user-info">
                     <div class="user-name" id="userName">Admin</div>
                     <div class="user-role" id="userRole">Administrator</div>
