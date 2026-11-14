@@ -2696,7 +2696,21 @@ fn is_safe_relative_path(p: &str) -> bool {
     if p.is_empty() || p.contains('\0') || p.starts_with('/') {
         return false;
     }
-    !p.split(['/', '\\']).any(|c| c == "." || c == "..")
+    // Allow "." as the first component (./script.sh) but reject ".." anywhere
+    // and "." in any other position.
+    let parts: Vec<&str> = p.split(['/', '\\']).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if *part == ".." {
+            return false;
+        }
+        if *part == "." && i != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// True when `dir` resolves to somewhere inside ./servers. The server
