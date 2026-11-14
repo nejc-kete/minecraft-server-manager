@@ -1791,12 +1791,17 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                                 <input type="checkbox" id="mgrAutoStart"> <span>Auto Start (launch the manager on boot)</span>
                             </label>
                             <div id="mgrAutoStartState" style="font-size:0.75rem;color:var(--text-muted);margin:-0.4rem 0 0.75rem 1.5rem;">Checking systemd...</div>
-                            <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;margin-bottom:0.75rem;">
-                                <input type="checkbox" id="mgrAutoCheck"> <span>Auto check for updates</span>
-                            </label>
-                            <div style="margin-bottom:0.75rem;">
-                                <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);font-size:0.85rem;">Update check interval (minutes, 0 = off)</label>
-                                <input type="number" id="mgrCheckInterval" min="0" placeholder="0" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                            <div style="margin-bottom:1rem;">
+                                <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.35rem;">
+                                    <label style="color:var(--text-muted);font-size:0.85rem;">Check for updates</label>
+                                    <span id="mgrCheckLabel" style="font-size:0.85rem;color:var(--text-muted);">Off</span>
+                                </div>
+                                <input type="range" id="mgrCheckSlider" min="0" max="4" step="1" value="0"
+                                    oninput="updateMgrCheckLabel()"
+                                    style="width:100%;accent-color:var(--accent-green);cursor:pointer;">
+                                <div style="display:flex;justify-content:space-between;font-size:0.65rem;color:var(--text-muted);margin-top:0.2rem;">
+                                    <span>Off</span><span>1h</span><span>6h</span><span>24h</span><span>7d</span>
+                                </div>
                             </div>
                             <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;margin-bottom:1rem;">
                                 <input type="checkbox" id="mgrAutoInstall"> <span>Auto install updates (restarts the service)</span>
@@ -2106,6 +2111,33 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             } catch (e) { console.error('Failed to load manager status:', e); }
         }
 
+        // Slider stops are minutes; index 0 means "off". auto_check and the
+        // interval are two views of the same setting, so the slider drives both.
+        const MGR_CHECK_STOPS = [0, 60, 360, 1440, 10080];
+        const MGR_CHECK_NAMES = ['Off', 'Every hour', 'Every 6 hours', 'Every 24 hours', 'Every 7 days'];
+
+        function updateMgrCheckLabel() {
+            const s = document.getElementById('mgrCheckSlider');
+            const l = document.getElementById('mgrCheckLabel');
+            if (!s || !l) return;
+            const i = Math.min(MGR_CHECK_STOPS.length - 1, Math.max(0, parseInt(s.value, 10) || 0));
+            l.textContent = MGR_CHECK_NAMES[i];
+            l.style.color = MGR_CHECK_STOPS[i] === 0 ? 'var(--text-muted)' : 'var(--accent-green)';
+        }
+
+        function setMgrCheckSlider(minutes) {
+            const s = document.getElementById('mgrCheckSlider');
+            if (!s) return;
+            let best = 0;
+            let bestDiff = Infinity;
+            MGR_CHECK_STOPS.forEach((v, i) => {
+                const diff = Math.abs(v - (minutes || 0));
+                if (diff < bestDiff) { bestDiff = diff; best = i; }
+            });
+            s.value = String(best);
+            updateMgrCheckLabel();
+        }
+
         function renderManagerStatus(d) {
             const ver = document.getElementById('mgrVersion');
             const latest = document.getElementById('mgrLatest');
@@ -2115,13 +2147,10 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             if (latest) latest.textContent = d.latest_version || '—';
             if (btn) btn.style.display = d.update_available ? 'inline-block' : 'none';
             const as = document.getElementById('mgrAutoStart');
-            const ac = document.getElementById('mgrAutoCheck');
             const ai = document.getElementById('mgrAutoInstall');
-            const iv = document.getElementById('mgrCheckInterval');
             if (as) as.checked = !!d.auto_start;
-            if (ac) ac.checked = !!d.auto_check;
             if (ai) ai.checked = !!d.auto_install;
-            if (iv) iv.value = d.update_check_interval_minutes || 0;
+            setMgrCheckSlider(d.auto_check ? (d.update_check_interval_minutes || 0) : 0);
             const src = document.getElementById('mgrSource');
             if (src) {
                 if (d.source === 'github') {
@@ -2163,11 +2192,14 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         }
 
         async function saveManagerConfig() {
+            const minutes = MGR_CHECK_STOPS[
+                Math.min(MGR_CHECK_STOPS.length - 1, Math.max(0, parseInt(document.getElementById('mgrCheckSlider').value, 10) || 0))
+            ];
             const body = {
                 auto_start: document.getElementById('mgrAutoStart').checked,
-                auto_check: document.getElementById('mgrAutoCheck').checked,
+                auto_check: minutes > 0,
                 auto_install: document.getElementById('mgrAutoInstall').checked,
-                update_check_interval_minutes: parseInt(document.getElementById('mgrCheckInterval').value, 10) || 0
+                update_check_interval_minutes: minutes
             };
             const res = await apiFetch('/settings/manager/config', {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
