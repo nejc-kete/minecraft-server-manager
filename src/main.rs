@@ -2745,6 +2745,14 @@ fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
             copy_dir_all(&from, &to)?;
         } else {
             std::fs::copy(&from, &to)?;
+            // Preserve executable permissions from source (copy is 0o644 by default)
+            #[cfg(unix)]
+            if let Ok(metadata) = std::fs::metadata(&from) {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                if metadata.mode() & 0o111 != 0 {
+                    let _ = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755));
+                }
+            }
         }
     }
     Ok(())
@@ -8966,6 +8974,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
         assert_eq!(std::fs::read_to_string(dst.join(".hidden")).unwrap(), "h");
         assert_eq!(std::fs::read_to_string(dst.join("sub").join("b.txt")).unwrap(), "b");
+        // Check that executable permissions are preserved
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let script = src.join("script.sh");
+            std::fs::write(&script, "#!/bin/bash
+echo hello").unwrap();
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+            copy_dir_all(&src, &dst).unwrap();
+            let dst_mode = std::fs::metadata(dst.join("script.sh")).unwrap().mode();
+            assert_eq!(dst_mode & 0o111, 0o111, "executable bit not preserved");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
