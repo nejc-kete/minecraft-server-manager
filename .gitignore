@@ -9,6 +9,12 @@
 # Local manager settings (update manifest state)
 /manager_settings.json
 
+# Users (password hashes) and the one-time bootstrap password
+/users.json
+/users.json.tmp
+/users.json.corrupt-*
+/initial_admin_password.txt
+
 # Update source + token (runtime only; a token must never be committed)
 /manager_update_url
 /manager_github_token

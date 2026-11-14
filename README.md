@@ -52,10 +52,14 @@ cargo build --release
 
 ### Default Credentials
 
-- Username: `admin`
-- Password: `AI-shit`
+There is no built-in default password. On first start the manager creates `admin` with a
+random password, prints it once to the log (`journalctl -u mc-web-manager | grep -A4 'INITIAL ADMIN'`)
+and saves it to `./initial_admin_password.txt` (mode 600; delete it after use). To choose your own,
+set `MC_ADMIN_PASSWORD` before the first start.
 
-**Change the default password immediately after first login!**
+Users are stored in `./users.json` (mode 600, password hashes only) and survive restarts and updates.
+**Locked out?** Stop the service, delete `users.json`, start it again - a new `admin` password is
+generated and printed (this removes all other users).
 
 ## Roles & Permissions
 
@@ -190,6 +194,8 @@ sudo systemctl restart mc-web-manager
 | `MC_MANAGER_UPDATE_URL` | (empty) | JSON manifest for manager self-update: `{"version":"0.0.81","url":"https://host/0.0.81.zip"}`. Takes priority over GitHub Releases |
 | `MC_MANAGER_GITHUB_TOKEN` | (empty) | GitHub token for the self-update check when the repository is private. Also read from `./manager_github_token` |
 | `CURSEFORGE_API_KEY` | (empty) | CurseForge API key for modpack features |
+| `MC_ADMIN_PASSWORD` | (random) | Initial `admin` password, used only when `users.json` does not exist yet |
+| `MC_COOKIE_SECURE` | (off) | Set to `1` once the panel is served over HTTPS so the session cookie gets the `Secure` flag |
 | `RUST_LOG` | `info` | Log level |
 
 ## Java Version Switching

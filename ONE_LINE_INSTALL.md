@@ -47,5 +47,7 @@ sudo chmod +x /opt/mc-web-manager/mc-web-manager
 ## After install:
 
 - Web UI: http://YOUR_SERVER_IP:8081
-- Login: admin / AI-shit
-- Change password immediately!
+- Login: `admin` with a random password generated on first start:
+  `sudo journalctl -u mc-web-manager | grep -A4 'INITIAL ADMIN'`
+  (also saved to `/opt/mc-web-manager/initial_admin_password.txt`, mode 600 - delete it after use)
+- Change the password after first login

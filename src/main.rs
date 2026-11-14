@@ -2680,9 +2680,23 @@ async fn server_detail_page(
 
 
 pub fn is_process_running(pid: i32) -> bool {
-    match std::process::Command::new("kill").arg("-0").arg(pid.to_string()).output() {
-        Ok(output) => output.status.success(),
-        Err(_) => false,
+    // pid <= 0 would address a process *group* (kill(0, ..), kill(-1, ..)).
+    if pid <= 0 {
+        return false;
+    }
+    // Signal 0 only checks existence/permission; nothing is delivered. This is a
+    // direct syscall instead of forking a `kill` process on every poll.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// SIGKILL a process by pid. Refuses pid <= 1: a pid file is writable by the
+/// `user` role, and `kill -9 -1` / `kill -9 0` would take down every process
+/// the manager owns (including the manager).
+pub fn kill_pid_force(pid: i32) {
+    if pid > 1 {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
     }
 }
 
@@ -2971,28 +2985,58 @@ pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, se
 // ============ HTML Frontend ============
 // ============ API Handlers ============
 
+/// Verified against when the username is unknown, so a wrong username costs the
+/// same PBKDF2 time as a wrong password (no timing oracle for valid usernames).
+static DUMMY_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// 256 random bits. Replaces `token_<username>_<uuid>`, which leaked the username.
+fn new_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("OS randomness unavailable");
+    format!("mcs_{}", hex_encode(&bytes))
+}
+
 pub async fn login_user(
     data: web::Data<AppState>,
     payload: web::Json<LoginRequest>,
 ) -> impl Responder {
-    let users = data.users.lock().unwrap_or_else(|e| e.into_inner());
-    let user = users.get(&payload.username);
+    // Copy what is needed and release the lock: PBKDF2 must not run under it.
+    let found: Option<(String, String)> = {
+        let users = data.users.lock().unwrap_or_else(|e| e.into_inner());
+        users
+            .get(&payload.username)
+            .map(|u| (u.password_hash.clone(), u.permission_level.clone()))
+    };
+    let hash = match &found {
+        Some((h, _)) => h.clone(),
+        None => DUMMY_HASH
+            .get_or_init(|| hash_password("dummy-password-for-timing"))
+            .clone(),
+    };
+    let password = payload.password.clone();
+    // ~100k PBKDF2 rounds is CPU-heavy: keep it off the async worker threads.
+    let password_ok = web::block(move || verify_password(&password, &hash))
+        .await
+        .unwrap_or(false);
 
-    match user {
-        Some(u) if verify_password(&payload.password, &u.password_hash) => {
-            let token = format!("token_{}_{}", payload.username, Uuid::new_v4().to_string().replace("-", ""));
-            let perm = u.permission_level.clone();
-            drop(users);
+    match found {
+        Some((_, perm)) if password_ok => {
+            let token = new_session_token();
             data.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), Session {
                 username: payload.username.clone(),
                 permission_level: perm.clone(),
                 created_at: chrono::Utc::now().to_rfc3339(),
             });
+            // Set MC_COOKIE_SECURE=1 once the panel is served over HTTPS.
+            let secure = std::env::var("MC_COOKIE_SECURE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
             HttpResponse::Ok()
                 .cookie(
                     actix_web::cookie::Cookie::build("mc_session", token.clone())
                         .path("/")
                         .http_only(true)
+                        .secure(secure)
                         .same_site(actix_web::cookie::SameSite::Lax)
                         .max_age(actix_web::cookie::time::Duration::days(7))
                         .finish(),
@@ -3020,14 +3064,27 @@ pub async fn list_servers(
             }
         }
     }
-    let json = serde_json::to_string(&servers.values().collect::<Vec<_>>()).unwrap_or_default();
-    HttpResponse::Ok().body(json)
+    let mut value = serde_json::to_value(servers.values().collect::<Vec<_>>()).unwrap_or_else(|_| json!([]));
+    // The webhook URL is a credential (anyone holding it can post as the
+    // webhook); every role can list servers, so never include it here.
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("discord_webhook_url");
+            }
+        }
+    }
+    HttpResponse::Ok().json(value)
 }
 
 pub async fn create_server(
     data: web::Data<AppState>,
     payload: web::Json<CreateServerRequest>,
+    http_req: HttpRequest,
 ) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let name = payload.name.clone();
     let modpack_id = payload.modpack_id;
     let server_type = payload.server_type.clone().unwrap_or_else(|| "vanilla".to_string());
@@ -3037,20 +3094,18 @@ pub async fn create_server(
     let auto_update = payload.auto_update.unwrap_or(false);
     let accept_eula = payload.accept_eula.unwrap_or(true);
 
- // Restrict ids to a safe charset: they end up in HTML attributes,
-    // element ids and URL segments.
-    let server_id: String = name
-        .replace(" ", "-")
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
-        .collect();
+    // Ids end up in directory names, HTML attributes and URL segments; "." / ".."
+    // and friends must never get through (see sanitize_server_id).
+    let server_id = match sanitize_server_id(&name) {
+        Some(id) => id,
+        None => return HttpResponse::BadRequest().json(json!({"error": "Invalid server name"})),
+    };
     let server_dir = format!("./servers/{}", server_id);
 
     // Check if exists (brief lock)
     {
         let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-        if servers.contains_key(&name) {
+        if servers.contains_key(&server_id) {
             return HttpResponse::Conflict().json(json!({"error": "Server already exists"}));
         }
     }
@@ -3747,6 +3802,23 @@ pub fn safe_resolve_path(base: &std::path::Path, sub: &str) -> Option<std::path:
     None
 }
 
+/// Turn a display name into a directory-safe id. Returns None for anything that
+/// would be empty, hidden, or resolve to `.` / `..` (which made
+/// `./servers/<id>` the servers root or the manager's own directory).
+pub fn sanitize_server_id(name: &str) -> Option<String> {
+    let id: String = name
+        .trim()
+        .replace(' ', "-")
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
+        .collect();
+    if id.is_empty() || id.starts_with('.') || id.len() > 64 {
+        return None;
+    }
+    Some(id)
+}
+
 pub fn hash_password(password: &str) -> String {
     use pbkdf2::pbkdf2;
     use sha2::Sha256;
@@ -3785,6 +3857,113 @@ pub fn hex_decode(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i+2], 16).unwrap_or(0))
         .collect()
+}
+
+// ============ User persistence ============
+
+const USERS_FILE: &str = "./users.json";
+const INITIAL_PASSWORD_FILE: &str = "./initial_admin_password.txt";
+
+/// Atomic write (tmp + rename), mode 0600: the file holds password hashes.
+pub fn save_users_to_disk(users: &HashMap<String, User>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let list: Vec<&User> = users.values().collect();
+    let json = serde_json::to_string_pretty(&list).map_err(std::io::Error::other)?;
+    let tmp = format!("{}.tmp", USERS_FILE);
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, USERS_FILE)
+}
+
+/// Call while still holding the users lock, after every mutation.
+fn persist_users(users: &HashMap<String, User>) {
+    if let Err(e) = save_users_to_disk(users) {
+        eprintln!("[users] FAILED to save {}: {} - changes will be lost on restart", USERS_FILE, e);
+    }
+}
+
+fn random_password() -> String {
+    use base64::Engine;
+    let mut bytes = [0u8; 18];
+    getrandom::getrandom(&mut bytes).expect("OS randomness unavailable");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Load users from disk. On first run (no users.json) create `admin` with
+/// MC_ADMIN_PASSWORD, or a random password that is printed once to the log and
+/// saved to ./initial_admin_password.txt (mode 0600). There is no longer a
+/// hardcoded default password.
+fn bootstrap_users() -> HashMap<String, User> {
+    match std::fs::read_to_string(USERS_FILE) {
+        Ok(data) => match serde_json::from_str::<Vec<User>>(&data) {
+            Ok(list) if !list.is_empty() => {
+                let map: HashMap<String, User> =
+                    list.into_iter().map(|u| (u.username.clone(), u)).collect();
+                println!("Loaded {} user(s) from {}", map.len(), USERS_FILE);
+                return map;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                // Never silently overwrite a file we cannot parse.
+                let backup = format!("{}.corrupt-{}", USERS_FILE, chrono::Utc::now().timestamp());
+                eprintln!("[users] {} is unreadable ({}); moving it to {} and starting fresh", USERS_FILE, e, backup);
+                let _ = std::fs::rename(USERS_FILE, &backup);
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            // Fail closed: do not mint a fresh admin if we merely cannot read the file.
+            eprintln!("[users] cannot read {}: {}", USERS_FILE, e);
+            std::process::exit(1);
+        }
+    }
+
+    let (password, generated) = match std::env::var("MC_ADMIN_PASSWORD") {
+        Ok(p) if !p.trim().is_empty() => (p, false),
+        _ => (random_password(), true),
+    };
+    let mut users = HashMap::new();
+    users.insert(
+        "admin".to_string(),
+        User {
+            id: "admin".to_string(),
+            username: "admin".to_string(),
+            password_hash: hash_password(&password),
+            permission_level: "admin".to_string(),
+            display_name: None,
+        },
+    );
+    if let Err(e) = save_users_to_disk(&users) {
+        eprintln!("[users] could not save {}: {}", USERS_FILE, e);
+    }
+    if generated {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(INITIAL_PASSWORD_FILE)
+        {
+            let _ = writeln!(f, "{}", password);
+        }
+        println!("==================== INITIAL ADMIN ====================");
+        println!("  username: admin");
+        println!("  password: {}", password);
+        println!("  Change it after first login, then delete {}", INITIAL_PASSWORD_FILE);
+        println!("========================================================");
+    }
+    users
 }
 
 pub fn apply_server_properties(dir: &str, name: &str, ip: &str, port: &str) {
@@ -3939,11 +4118,9 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
     let pid_file = format!("{}/server.pid", dir);
     if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
         if let Ok(pid) = pid_content.trim().parse::<i32>() {
-            let _ = std::process::Command::new("kill")
-                .arg("-9")
-                .arg(pid.to_string())
-                .output();
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            kill_pid_force(pid);
+            // Async sleep: std::thread::sleep here would park a worker thread.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
 
@@ -4212,10 +4389,7 @@ async fn stop_server(
                 if let Some(old_pid) = old_pid {
                     if cfg.pid == Some(old_pid) {
                         eprintln!("[stop] {} did not exit within {}s, killing", sid, wait_secs);
-                        let _ = std::process::Command::new("kill")
-                            .arg("-9")
-                            .arg(old_pid.to_string())
-                            .output();
+                        kill_pid_force(old_pid);
                     }
                 }
             }
@@ -4358,15 +4532,8 @@ async fn main() -> std::io::Result<()> {
         }
     }
 
-    // Pre-populate default admin user
-    let mut users_map = HashMap::new();
-    users_map.insert("admin".to_string(), User {
-        id: "admin".to_string(),
-        username: "admin".to_string(),
-        password_hash: hash_password("AI-shit"),
-        permission_level: "admin".to_string(),
-        display_name: None,
-    });
+    // Persisted users (first run: generated admin password, see bootstrap_users)
+    let users_map = bootstrap_users();
     // Load API key from env or file
     let api_key = std::env::var("CURSEFORGE_API_KEY")
         .unwrap_or_else(|_| std::fs::read_to_string("./servers/api_key.txt").unwrap_or_default().trim().to_string());
@@ -4816,6 +4983,18 @@ fn require_role(req: &HttpRequest, min: &str) -> Option<(String, String)> {
     if ok { Some((username, role)) } else { None }
 }
 
+/// Early-return helper for handlers: `None` means the caller may proceed,
+/// `Some(resp)` is the 401/403 to send back.
+fn deny_unless(req: &HttpRequest, min: &str) -> Option<HttpResponse> {
+    match current_user(req) {
+        None => Some(HttpResponse::Unauthorized().json(json!({"error": "Authentication required"}))),
+        Some(_) if require_role(req, min).is_none() => {
+            Some(HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"})))
+        }
+        Some(_) => None,
+    }
+}
+
 async fn auth_middleware<B>(
     req: ServiceRequest,
     next: Next<B>,
@@ -4917,6 +5096,7 @@ async fn set_profile(req: HttpRequest, body: web::Json<serde_json::Value>) -> im
     match users.get_mut(&username) {
         Some(u) => {
             u.display_name = if display.is_empty() { None } else { Some(display.clone()) };
+            persist_users(&users);
             HttpResponse::Ok().json(json!({"success": true, "display_name": display}))
         }
         None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
@@ -4944,6 +5124,7 @@ async fn set_own_password(req: HttpRequest, body: web::Json<serde_json::Value>) 
                 return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
             }
             u.password_hash = hash_password(&new);
+            persist_users(&users);
             drop(users);
             state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
             HttpResponse::Ok().json(json!({"success": true, "message": "Password changed"}))
@@ -5078,6 +5259,7 @@ async fn create_user(req: HttpRequest, body: web::Json<serde_json::Value>) -> im
             display_name: None,
         },
     );
+    persist_users(&users);
     HttpResponse::Ok().json(json!({"success": true, "username": username, "permission_level": perm}))
 }
 
@@ -5098,6 +5280,7 @@ async fn set_user_password(req: HttpRequest, path: web::Path<String>, body: web:
     match users.get_mut(&username) {
         Some(u) => {
             u.password_hash = hash_password(&new);
+            persist_users(&users);
             drop(users);
             state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
             HttpResponse::Ok().json(json!({"success": true}))
@@ -5120,9 +5303,15 @@ async fn set_user_role(req: HttpRequest, path: web::Path<String>, body: web::Jso
         None => return HttpResponse::InternalServerError().json(json!({"error": "Server not initialised"})),
     };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+    let is_demoting_admin = perm != "admin"
+        && users.get(&username).map(|u| u.permission_level == "admin").unwrap_or(false);
+    if is_demoting_admin && users.values().filter(|u| u.permission_level == "admin").count() <= 1 {
+        return HttpResponse::Conflict().json(json!({"error": "Cannot demote the last admin"}));
+    }
     match users.get_mut(&username) {
         Some(u) => {
             u.permission_level = perm.clone();
+            persist_users(&users);
             drop(users);
             state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
             HttpResponse::Ok().json(json!({"success": true, "permission_level": perm}))
@@ -5149,6 +5338,7 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
     };
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     if users.remove(&username).is_some() {
+        persist_users(&users);
         drop(users);
         state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
         HttpResponse::Ok().json(json!({"success": true}))
@@ -5820,35 +6010,71 @@ async fn get_server(data: web::Data<AppState>, path: web::Path<String>) -> impl 
     }
 }
 
+/// Kill whatever the PID file points at and delete the directory - but only if it
+/// really lives *under* ./servers. Never the servers root itself, never outside.
+/// Blocking: call through web::block.
+fn remove_server_files(dir: &std::path::Path) -> bool {
+    let canonical = match std::fs::canonicalize(dir) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let base = match std::fs::canonicalize("./servers") {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    if canonical == base || !canonical.starts_with(&base) {
+        eprintln!("[delete] refusing to remove {} (not inside {})", canonical.display(), base.display());
+        return false;
+    }
+    if let Ok(pid_content) = std::fs::read_to_string(canonical.join("server.pid")) {
+        if let Ok(pid) = pid_content.trim().parse::<i32>() {
+            kill_pid_force(pid);
+        }
+    }
+    match std::fs::remove_dir_all(&canonical) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("[delete] failed to remove {}: {}", canonical.display(), e);
+            false
+        }
+    }
+}
+
 async fn delete_server(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> impl Responder {
     if require_role(&http_req, "admin").is_none() {
         return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
     }
     let server_id = path.into_inner();
-    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(config) = servers.remove(&server_id) {
-        // Stop the server if running
-        let dir = std::fs::canonicalize(&config.directory).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| config.directory.to_string_lossy().to_string());
-        let pid_file = format!("{}/server.pid", dir);
-        if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
-            if let Ok(pid) = pid_content.trim().parse::<i32>() {
-                let _ = std::process::Command::new("kill").arg("-9").arg(pid.to_string()).output();
-            }
+    // Take the entry out under the lock and release it immediately: deleting a
+    // multi-GB world must not freeze every other request.
+    let removed = {
+        let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+        let removed = servers.remove(&server_id);
+        if removed.is_some() {
+            let _ = save_servers_to_disk(&servers);
         }
-        // Delete the server directory
-        let _ = std::fs::remove_dir_all(&dir);
-        // Save to disk
-        let _ = save_servers_to_disk(&servers);
-        HttpResponse::Ok().json(json!({"success": true}))
-    } else {
-        HttpResponse::NotFound().json(json!({"error": "Server not found"}))
+        removed
+    };
+    match removed {
+        Some(config) => {
+            let dir = config.directory.clone();
+            drop(config); // kill_on_drop stops a child that is still running
+            let files_removed = web::block(move || remove_server_files(&dir)).await.unwrap_or(false);
+            HttpResponse::Ok().json(json!({"success": true, "files_removed": files_removed}))
+        }
+        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
     }
 }
 
-async fn batch_delete_servers(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
+async fn batch_delete_servers(data: web::Data<AppState>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    // Same rule as single delete: admin only (this endpoint used to bypass it).
+    if require_role(&http_req, "admin").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
     let ids = req.get("ids").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut deleted: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     {
         let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
         for id_val in &ids {
@@ -5856,24 +6082,24 @@ async fn batch_delete_servers(data: web::Data<AppState>, req: web::Json<serde_js
                 Some(s) => s,
                 None => continue,
             };
-            if let Some(config) = servers.remove(id) {
-                let dir = std::fs::canonicalize(&config.directory)
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| config.directory.to_string_lossy().to_string());
-                let pid_file = format!("{}/server.pid", dir);
-                if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
-                    if let Ok(pid) = pid_content.trim().parse::<i32>() {
-                        let _ = std::process::Command::new("kill").arg("-9").arg(pid.to_string()).output();
-                    }
+            match servers.remove(id) {
+                Some(config) => {
+                    dirs.push(config.directory.clone());
+                    deleted.push(id.to_string());
+                    drop(config);
                 }
-                let _ = std::fs::remove_dir_all(&dir);
-                deleted.push(id.to_string());
-            } else {
-                failed.push(id.to_string());
+                None => failed.push(id.to_string()),
             }
         }
         let _ = save_servers_to_disk(&servers);
     }
+    // Disk work happens after the lock is gone.
+    let _ = web::block(move || {
+        for d in &dirs {
+            remove_server_files(d);
+        }
+    })
+    .await;
     HttpResponse::Ok().json(json!({"success": true, "deleted": deleted, "failed": failed}))
 }
 
@@ -5932,7 +6158,10 @@ fn zip_server_dir(
     Ok(())
 }
 
-async fn create_export_job(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
+async fn create_export_job(data: web::Data<AppState>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let ids_val = req.get("ids").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let id_strings: Vec<String> = ids_val.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
 
@@ -6056,7 +6285,10 @@ async fn get_export_status(data: web::Data<AppState>, path: web::Path<String>) -
     }
 }
 
-async fn download_export(data: web::Data<AppState>, path: web::Path<String>) -> Result<actix_files::NamedFile, actix_web::Error> {
+async fn download_export(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> Result<actix_files::NamedFile, actix_web::Error> {
+    if require_role(&http_req, "user").is_none() {
+        return Err(actix_web::error::ErrorForbidden("Insufficient permissions"));
+    }
     let job_id = path.into_inner();
     let (file_path, filename, status) = {
         let jobs = data.export_jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -6146,7 +6378,10 @@ fn ensure_start_script(dir: &str) {
     let _ = std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755));
 }
 
-async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::Multipart) -> impl Responder {
+async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::Multipart, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     use futures_util::StreamExt;
 
     let mut name = String::new();
@@ -6192,14 +6427,12 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
     if name.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "Server name required"}));
     }
- // Restrict ids to a safe charset: they end up in HTML attributes,
-    // element ids and URL segments.
-    let server_id: String = name
-        .replace(" ", "-")
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
-        .collect();
+    // Ids end up in directory names, HTML attributes and URL segments; "." / ".."
+    // and friends must never get through (see sanitize_server_id).
+    let server_id = match sanitize_server_id(&name) {
+        Some(id) => id,
+        None => return HttpResponse::BadRequest().json(json!({"error": "Invalid server name"})),
+    };
     let server_dir = std::path::PathBuf::from(format!("./servers/{}", server_id));
 
     {
@@ -6342,7 +6575,10 @@ async fn get_players(data: web::Data<AppState>, path: web::Path<String>) -> impl
     }
 }
 
-async fn modify_players(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>) -> impl Responder {
+async fn modify_players(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
     let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = servers.get(&server_id) {
@@ -6510,24 +6746,34 @@ async fn set_api_key(
     HttpResponse::Ok().json(json!({"success": true, "message": "API key updated"}))
 }
 
-async fn change_password(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
-    let username = req.get("username").and_then(|v| v.as_str()).unwrap_or("admin").to_string();
+async fn change_password(data: web::Data<AppState>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    // Only the caller's own password. The username in the body is ignored: it
+    // let any logged-in user (even a viewer) probe other accounts' passwords.
+    let (username, _) = match current_user(&http_req) {
+        Some(u) => u,
+        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
+    };
     let old_password = req.get("old_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let new_password = req.get("new_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    
+
     if new_password.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
     }
-    
+
     let mut users = data.users.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(user) = users.get_mut(&username) {
-        if !verify_password(&old_password, &user.password_hash) {
-            return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
+    match users.get_mut(&username) {
+        Some(user) => {
+            if !verify_password(&old_password, &user.password_hash) {
+                return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
+            }
+            user.password_hash = hash_password(&new_password);
+            persist_users(&users);
+            drop(users);
+            // Match the other password endpoints: end every session for this user.
+            data.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
+            HttpResponse::Ok().json(json!({"success": true, "message": "Password changed"}))
         }
-        user.password_hash = hash_password(&new_password);
-        HttpResponse::Ok().json(json!({"success": true, "message": "Password changed"}))
-    } else {
-        HttpResponse::NotFound().json(json!({"error": "User not found"}))
+        None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
     }
 }
 
@@ -7117,7 +7363,10 @@ async fn set_update_config(data: web::Data<AppState>, path: web::Path<String>, r
     }
 }
 
-async fn update_server(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>) -> impl Responder {
+async fn update_server(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
@@ -7313,7 +7562,10 @@ fn prune_old_logs(log_dir: &std::path::Path, keep_days: i32) {
     }
 }
 
-async fn set_logs_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<LogsConfigRequest>) -> impl Responder {
+async fn set_logs_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<LogsConfigRequest>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
@@ -7775,7 +8027,10 @@ struct DiscordConfigRequest {
     webhook_url: String,
 }
 
-async fn get_discord_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+async fn get_discord_config(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
     let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
     match servers.get(&server_id) {
@@ -7793,11 +8048,16 @@ async fn set_discord_config(data: web::Data<AppState>, path: web::Path<String>, 
     if require_role(&http_req, "user").is_none() {
         return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
     }
+    // Only real Discord webhooks: any other URL would turn the server into an
+    // SSRF proxy (localhost services, cloud metadata endpoints, ...).
+    if !is_valid_discord_webhook(body.webhook_url.trim()) {
+        return HttpResponse::BadRequest().json(json!({"error": "Webhook URL must start with https://discord.com/api/webhooks/"}));
+    }
     let server_id = path.into_inner();
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
         Some(s) => {
-            s.discord_webhook_url = Some(body.webhook_url.clone());
+            s.discord_webhook_url = Some(body.webhook_url.trim().to_string());
             let _ = save_servers_to_disk(&servers);
             HttpResponse::Ok().json(json!({"success": true, "message": "Discord webhook configured"}))
         }
@@ -7805,28 +8065,53 @@ async fn set_discord_config(data: web::Data<AppState>, path: web::Path<String>, 
     }
 }
 
-async fn test_discord_webhook(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+fn is_valid_discord_webhook(url: &str) -> bool {
+    url.is_empty()
+        || [
+            "https://discord.com/api/webhooks/",
+            "https://discordapp.com/api/webhooks/",
+            "https://canary.discord.com/api/webhooks/",
+            "https://ptb.discord.com/api/webhooks/",
+        ]
+        .iter()
+        .any(|p| url.starts_with(p))
+}
+
+async fn test_discord_webhook(data: web::Data<AppState>, path: web::Path<String>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
-    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-    match servers.get(&server_id) {
-        Some(s) => {
-            if let Some(url) = &s.discord_webhook_url {
-                let payload = json!({
-                    "content": format!("✅ Test notification from Minecraft Server Manager for server **{}**", s.name),
-                    "username": "Minecraft Server Manager"
-                });
-                let result = ureq::post(url)
-                    .set("Content-Type", "application/json")
-                    .send_string(&payload.to_string());
-                match result {
-                    Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "Test notification sent"})),
-                    Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
-                }
-            } else {
-                HttpResponse::BadRequest().json(json!({"error": "Discord webhook not configured"}))
-            }
+    // Copy what is needed and drop the lock before touching the network.
+    let (url, name) = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        match servers.get(&server_id) {
+            Some(s) => (s.discord_webhook_url.clone(), s.name.clone()),
+            None => return HttpResponse::NotFound().json(json!({"error": "Server not found"})),
         }
-        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    };
+    let url = match url {
+        Some(u) if is_valid_discord_webhook(&u) && !u.is_empty() => u,
+        _ => return HttpResponse::BadRequest().json(json!({"error": "Discord webhook not configured"})),
+    };
+    let payload = json!({
+        "content": format!("\u{2705} Test notification from Minecraft Server Manager for server **{}**", name),
+        "username": "Minecraft Server Manager"
+    });
+    // ureq is blocking: run it off the async workers, with a timeout.
+    let result = web::block(move || {
+        ureq::post(&url)
+            .timeout(std::time::Duration::from_secs(10))
+            .set("Content-Type", "application/json")
+            .send_string(&payload.to_string())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => HttpResponse::Ok().json(json!({"success": true, "message": "Test notification sent"})),
+        Ok(Err(e)) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+        Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Request failed"})),
     }
 }
 
@@ -7852,7 +8137,10 @@ async fn get_backup_config(data: web::Data<AppState>, path: web::Path<String>) -
     }
 }
 
-async fn set_backup_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<BackupConfigRequest>) -> impl Responder {
+async fn set_backup_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<BackupConfigRequest>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
@@ -7991,7 +8279,10 @@ struct ConfigProp {
     value: String,
 }
 
-async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<ConfigSaveRequest>) -> impl Responder {
+async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<ConfigSaveRequest>, http_req: HttpRequest) -> impl Responder {
+    if let Some(resp) = deny_unless(&http_req, "user") {
+        return resp;
+    }
     let server_id = path.into_inner();
     let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
     match servers.get(&server_id) {
@@ -8259,5 +8550,39 @@ mod tests {
         assert!(safe_resolve_path(base, "foo/../../etc").is_none());
         assert!(safe_resolve_path(base, "foo/../../../etc/passwd").is_none());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn server_ids_reject_traversal_and_empty() {
+        assert_eq!(sanitize_server_id("My Server").as_deref(), Some("my-server"));
+        assert_eq!(sanitize_server_id("a/b").as_deref(), Some("a-b"));
+        assert_eq!(sanitize_server_id("v1.20.1").as_deref(), Some("v1.20.1"));
+        assert!(sanitize_server_id(".").is_none());
+        assert!(sanitize_server_id("..").is_none());
+        assert!(sanitize_server_id("../etc").is_none());
+        assert!(sanitize_server_id(".hidden").is_none());
+        assert!(sanitize_server_id("   ").is_none());
+        assert!(sanitize_server_id("").is_none());
+        assert!(sanitize_server_id(&"x".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn process_checks_never_touch_process_groups() {
+        assert!(!is_process_running(0));
+        assert!(!is_process_running(-1));
+        assert!(is_process_running(std::process::id() as i32));
+        // these must be no-ops, not `kill -9 -1` / `kill -9 0` / `kill -9 1`
+        kill_pid_force(0);
+        kill_pid_force(-1);
+        kill_pid_force(1);
+    }
+
+    #[test]
+    fn session_tokens_are_random_and_do_not_leak_usernames() {
+        let a = new_session_token();
+        let b = new_session_token();
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 4 + 64);
+        assert!(!a.contains("admin"));
     }
 }
