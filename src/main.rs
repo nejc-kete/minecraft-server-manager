@@ -2679,6 +2679,16 @@ async fn server_detail_page(
 
 
 
+/// A launch target must be a plain relative path inside the server directory.
+/// Absolute paths and any `.`/`..` component are rejected. The target is exec'd
+/// rather than interpreted, but it still must not escape the server directory.
+fn is_safe_relative_path(p: &str) -> bool {
+    if p.is_empty() || p.contains('\0') || p.starts_with('/') {
+        return false;
+    }
+    !p.split(['/', '\\']).any(|c| c == "." || c == "..")
+}
+
 pub fn is_process_running(pid: i32) -> bool {
     // pid <= 0 would address a process *group* (kill(0, ..), kill(-1, ..)).
     if pid <= 0 {
@@ -4011,6 +4021,11 @@ fn resolve_java(java_override: &str) -> String {
     if java_override.is_empty() {
         return "java".to_string();
     }
+    // A version label ("17", "21"), never a path: it is interpolated into
+    // /usr/lib/jvm/{override}/bin/java, so `../..` would escape.
+    if java_override.contains('/') || java_override.contains('\\') || java_override.contains("..") {
+        return "java".to_string();
+    }
 
     // Try multiple possible installation paths for each Java version
     let paths = vec![
@@ -4130,59 +4145,62 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
         let _ = std::fs::remove_file(&session_lock);
     }
 
-    // Use execution_command from launch params, fallback to startup_file, then ./start.sh
-    let startup_cmd = if !execution_command.is_empty() {
-        execution_command
+    // Resolve what to launch: execution_command, else startup_file, else the
+    // generated start.sh. This value is a PATH, never a shell command line.
+    let target = if !execution_command.is_empty() {
+        execution_command.as_str()
     } else if !startup_file.is_empty() {
-        if startup_file.ends_with(".jar") {
-            // Java jar: use memory and java_override
-            let mem = if !memory.is_empty() { memory } else { "2G".to_string() };
-            let java = resolve_java(&java_override);
-
-            // Java version compatibility warning
-            let java_version = std::process::Command::new(&java).arg("-version").output()
-                .ok().and_then(|out| {
-                    String::from_utf8_lossy(&out.stderr).split('"').nth(1)
-                        .and_then(|s| s.split('.').next())
-                        .and_then(|s| s.parse::<u64>().ok())
-                });
-            let mc_ver = mc_version.split('.').next().and_then(|s| s.parse::<u64>().ok());
-            if let (Some(jv), Some(mv)) = (java_version, mc_ver) {
-                let required = match mv {
-                    1..=12 => 8,
-                    13..=16 => 11,
-                    17..=20 => 17,
-                    21..=25 => 21,
-                    _ => 25,
-                };
-                if jv < required {
-                    eprintln!("WARNING: Minecraft {} needs Java {} but found Java {}", mv, required, jv);
-                }
-            }
-
-            format!("{} -Xmx{} -Xms{} -jar {} nogui", java, mem, mem, startup_file)
-        } else {
-            // Shell script or executable
-            format!("./{}", startup_file)
-        }
+        startup_file.as_str()
     } else {
-        "./start.sh".to_string()
+        "start.sh"
     };
-
-    // Validate startup command for shell injection
-    if startup_cmd.contains(';') || startup_cmd.contains('|') || startup_cmd.contains('$')
-        || startup_cmd.contains('`') || startup_cmd.contains('(') || startup_cmd.contains(')')
-        || startup_cmd.contains('{') || startup_cmd.contains('}') || startup_cmd.contains('<')
-        || startup_cmd.contains('>') || startup_cmd.contains('\n') || startup_cmd.contains('\r') {
+    let target = target.trim_start_matches("./");
+    if !is_safe_relative_path(target) {
         set_status(ServerStatus::Error);
-        return Err((400, "Invalid characters in startup command".to_string()));
+        return Err((400, "Invalid startup target".to_string()));
     }
 
-    // Start the server directly (no screen dependency)
+    let mem = if memory.is_empty() { "2G".to_string() } else { memory.clone() };
+
+    // Build a real argv. Nothing is handed to a shell, so no config value can
+    // inject shell syntax - a hostile string can at worst fail to exec.
+    let mut command = if target.ends_with(".jar") {
+        let java = resolve_java(&java_override);
+        // Java version compatibility warning
+        let java_version = std::process::Command::new(&java).arg("-version").output()
+            .ok().and_then(|out| {
+                String::from_utf8_lossy(&out.stderr).split('"').nth(1)
+                    .and_then(|s| s.split('.').next())
+                    .and_then(|s| s.parse::<u64>().ok())
+            });
+        let mc_ver = mc_version.split('.').next().and_then(|s| s.parse::<u64>().ok());
+        if let (Some(jv), Some(mv)) = (java_version, mc_ver) {
+            let required = match mv {
+                1..=12 => 8,
+                13..=16 => 11,
+                17..=20 => 17,
+                21..=25 => 21,
+                _ => 25,
+            };
+            if jv < required {
+                eprintln!("WARNING: Minecraft {} needs Java {} but found Java {}", mv, required, jv);
+            }
+        }
+        let mut c = tokio::process::Command::new(&java);
+        c.arg(format!("-Xmx{}", mem))
+            .arg(format!("-Xms{}", mem))
+            .arg("-jar")
+            .arg(target)
+            .arg("nogui");
+        c
+    } else {
+        // A script: manager-generated start.sh, Forge's run.sh, or a modpack's
+        // own launcher. Executed directly with the server dir as cwd.
+        tokio::process::Command::new(std::path::Path::new(&dir).join(target))
+    };
+
     let _log_file = format!("{}/{}", dir, log_location);
-    let mut child = match tokio::process::Command::new("bash")
-        .arg("-c")
-        .arg(format!("cd {} && {}", dir, startup_cmd))
+    let mut child = match command
         .current_dir(&dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -7385,6 +7403,7 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
         return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
     }
     let server_id = path.into_inner();
+    let caller_is_admin = is_admin(&http_req);
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
         Some(s) => {
@@ -7395,8 +7414,13 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
             if let Some(v) = req.get("name").and_then(|v| v.as_str()) { s.name = v.to_string(); }
             if let Some(v) = req.get("directory").and_then(|v| v.as_str()) { s.directory = std::path::PathBuf::from(v); }
             if let Some(v) = req.get("log_location").and_then(|v| v.as_str()) { s.log_location = v.to_string(); }
-            if let Some(v) = req.get("java_override").and_then(|v| v.as_str()) { s.java_override = v.to_string(); }
-            if let Some(v) = req.get("execution_command").and_then(|v| v.as_str()) { s.execution_command = v.to_string(); }
+            // These choose which binary/script the manager execs, so they are
+            // admin-only: a `user` setting them would be arbitrary code
+            // execution as the service account.
+            if caller_is_admin {
+                if let Some(v) = req.get("java_override").and_then(|v| v.as_str()) { s.java_override = v.to_string(); }
+                if let Some(v) = req.get("execution_command").and_then(|v| v.as_str()) { s.execution_command = v.to_string(); }
+            }
             if let Some(v) = req.get("stop_command").and_then(|v| v.as_str()) { s.stop_command = v.to_string(); }
             if let Some(v) = req.get("autostart_delay").and_then(|v| v.as_i64()) { s.autostart_delay = v as i32; }
             if let Some(v) = req.get("server_ip").and_then(|v| v.as_str()) { s.server_ip = v.to_string(); }
@@ -8564,6 +8588,27 @@ mod tests {
         assert!(sanitize_server_id("   ").is_none());
         assert!(sanitize_server_id("").is_none());
         assert!(sanitize_server_id(&"x".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn launch_targets_stay_inside_the_server_dir() {
+        assert!(is_safe_relative_path("start.sh"));
+        assert!(is_safe_relative_path("server.jar"));
+        assert!(is_safe_relative_path("forge/run.sh"));
+        assert!(is_safe_relative_path("a-b_c.d"));
+        assert!(!is_safe_relative_path("../servers/other/start.sh"));
+        assert!(!is_safe_relative_path("a/../../b"));
+        assert!(!is_safe_relative_path(".."));
+        assert!(!is_safe_relative_path("/etc/passwd"));
+        assert!(!is_safe_relative_path(""));
+    }
+
+    #[test]
+    fn java_override_is_a_label_not_a_path() {
+        assert_eq!(resolve_java(""), "java");
+        assert_eq!(resolve_java("../../tmp/evil"), "java");
+        assert_eq!(resolve_java("/usr/bin/python3"), "java");
+        assert_eq!(resolve_java(".."), "java");
     }
 
     #[test]
