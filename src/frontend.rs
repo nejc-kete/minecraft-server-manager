@@ -2976,6 +2976,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             const validSections = ['dashboard', 'servers', 'templates', 'settings'];
             const hashSection = (window.location.hash || '').replace('#', '');
             showSection(validSections.includes(hashSection) ? hashSection : 'dashboard');
+            // "Create New Server" on a server page redirects here with ?create=1,
+            // because the create form only exists on this page.
+            if (new URLSearchParams(window.location.search).get('create') === '1') {
+                history.replaceState(null, '', window.location.pathname + window.location.hash);
+                openCreateModal();
+            }
             loadSystemStats();
             setInterval(loadSystemStats, 5000);
             window.addEventListener('hashchange', () => {

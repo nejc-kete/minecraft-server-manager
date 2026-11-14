@@ -1244,7 +1244,8 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             if (section === 'update') { checkAllUpdates(); }
         }
 
-                function openCreateModal() { window.location.href = '/'; }
+                // The create form lives on the dashboard; hand off with a flag it reads on load.
+                function openCreateModal() { window.location.href = '/dashboard?create=1'; }
 
         async function loadServers() {
             try {
