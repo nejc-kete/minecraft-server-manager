@@ -185,6 +185,12 @@ pub const COMMON_CSS: &str = r##"        /* User menu (opened from the top bar p
             border-radius: 6px; cursor: pointer; }
         .user-menu-item:hover { background: var(--bg-dark); }
 
+        /* Avatar: the picture overlays the letter fallback, never sits beside it.
+           Shared by both pages so the two can never drift apart. */
+        .user-avatar { position: relative; overflow: hidden; flex: none; }
+        .user-avatar > img { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            object-fit: cover; border-radius: 50%; }
+
         /* Toggle switch (genuine on/off settings) */
         .toggle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 0.75rem; }
         .toggle-grid .switch-row { margin-bottom: 0; }
@@ -281,7 +287,12 @@ function roleLabel(role) {
             if (!imgEl) return;
             imgEl.style.display = 'none';
             const probe = new Image();
-            probe.onload = () => { imgEl.src = probe.src; imgEl.style.display = 'block'; };
+            probe.onload = () => {
+                imgEl.src = probe.src;
+                imgEl.style.display = 'block';
+                const letter = imgEl.parentElement && imgEl.parentElement.querySelector('span');
+                if (letter) letter.style.display = 'none';
+            };
             probe.onerror = () => { imgEl.style.display = 'none'; };
             probe.src = '/avatars/' + encodeURIComponent(username) + '?v=' + Date.now();
         }
