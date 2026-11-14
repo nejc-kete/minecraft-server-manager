@@ -112,6 +112,12 @@ pub struct ServerConfig {
     pub update_check_interval_minutes: Option<u64>,
     pub backup_retention_count: Option<u32>,
     pub max_logs: Option<u32>,
+    /// The jar or run.sh that the generated start.sh launches. Recorded at
+    /// creation so a later memory / java_override change can regenerate the
+    /// script exactly. `None` means "start.sh was written by hand or by a
+    /// modpack - do not touch it".
+    #[serde(default)]
+    pub launch_target: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]

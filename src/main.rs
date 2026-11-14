@@ -3121,6 +3121,7 @@ pub async fn create_server(
                 update_check_interval_minutes: None,
                 backup_retention_count: Some(5),
                 max_logs: Some(10),
+                launch_target: None,
             };
 
             {
@@ -3161,7 +3162,7 @@ pub async fn create_server(
 
         std::thread::spawn(move || {
             prog_set(&data_clone.creation_progress, &server_id_clone, "Starting...");
-            let (version, installed_file_id) = {
+            let (version, installed_file_id, launch_target) = {
                 let download_result = download_server_jar(
                     &server_type_clone,
                     &mc_version_clone,
@@ -3171,53 +3172,18 @@ pub async fn create_server(
                 );
                 match download_result {
                     Ok(jar_name) => {
-                        let start_script = format!("{}/start.sh", server_dir_clone);
-                        // Handle different jar types: run.sh (modern Forge) vs .jar files
-                        let script_content = if jar_name.ends_with(".sh") {
-                            // Forge run.sh: put the right Java on PATH and point
-                            // JAVA_HOME at the JDK root - the parent of bin, NOT bin
-                            // itself. run.sh and the args files expect a real home.
-                            let java_path = resolve_java(&java_override_clone);
-                            let java_bin = std::path::Path::new(&java_path)
-                                .parent()
-                                .map(|p| p.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let java_home = std::path::Path::new(&java_path)
-                                .parent()
-                                .and_then(|p| p.parent())
-                                .map(|p| p.to_string_lossy().to_string())
-                                .filter(|p| !p.is_empty())
-                                .unwrap_or_else(|| java_bin.clone());
-                            let java_home_export = if java_bin.is_empty() {
-                                String::new()
-                            } else {
-                                format!(
-                                    "export PATH=\"{}:$PATH\"\nexport JAVA_HOME=\"{}\"\n",
-                                    java_bin, java_home
-                                )
-                            };
-                            format!(
-                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\n{}exec ./{} nogui\n",
-                                java_home_export, jar_name
-                            )
-                        } else {
-                            // Resolve the Java this Minecraft version needs. The system
-                            // default is often wrong - install.sh sets 17, while 1.20.5+
-                            // needs 21 and 26+ needs 25 - and a bare `java` then dies with
-                            // UnsupportedClassVersionError on a freshly installed host.
-                            let java = resolve_java(&java_override_clone);
-                            format!(
-                                "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\nexec {} -Xmx{} -Xms{} -jar {} nogui\n",
-                                java, memory_clone, memory_clone, jar_name
-                            )
-                        };
-                        let _ = std::fs::write(&start_script, script_content);
-                        let _ = std::fs::set_permissions(&start_script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+                        // run.sh (modern Forge) vs a plain jar
+                        write_start_script(
+                            std::path::Path::new(&server_dir_clone),
+                            &jar_name,
+                            &memory_clone,
+                            &java_override_clone,
+                        );
                         if accept_eula_clone {
                             let _ = std::fs::write(format!("{}/eula.txt", server_dir_clone), "eula=true\n");
                         }
                         prog_set(&data_clone.creation_progress, &server_id_clone, "Downloaded server jar");
-                        (mc_version_clone.clone(), None)
+                        (mc_version_clone.clone(), None, Some(jar_name))
                     }
                     Err(e) => {
                         eprintln!("Server download error: {}", e);
@@ -3226,7 +3192,7 @@ pub async fn create_server(
                             "#!/bin/bash\ncd $(dirname $0)\n# No server jar downloaded yet.\nexec echo 'Server not configured.'\n";
                         let _ = std::fs::write(&start_script, script_content);
                         let _ = std::fs::set_permissions(&start_script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
-                        ("1.20.1".to_string(), None)
+                        ("1.20.1".to_string(), None, None)
                     }
                 }
             };
@@ -3266,6 +3232,7 @@ pub async fn create_server(
                 update_check_interval_minutes: None,
                 backup_retention_count: Some(5),
                 max_logs: Some(10),
+                launch_target,
             };
 
             {
@@ -3314,6 +3281,56 @@ fn default_java_for_mc_version(mc_version: &str) -> &'static str {
     } else {
         "21"
     }
+}
+
+/// Marker written into every start.sh we generate, so a later config change can
+/// tell our script from one a modpack or the user wrote by hand.
+const START_SCRIPT_MARKER: &str = "# Generated by mc-web-manager";
+
+fn start_script_is_ours(dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(dir.join("start.sh"))
+        .map(|s| s.contains(START_SCRIPT_MARKER))
+        .unwrap_or(false)
+}
+
+/// Write start.sh for `target` (a jar name, or run.sh). Shared by server creation
+/// and by config saves, so a memory or java_override change actually takes effect.
+fn write_start_script(dir: &std::path::Path, target: &str, memory: &str, java_override: &str) -> String {
+    let mem = if memory.is_empty() { "2G" } else { memory };
+    let body = if target.ends_with(".sh") {
+        // Forge run.sh: put the right Java on PATH and point JAVA_HOME at the JDK
+        // root - the parent of bin, NOT bin itself.
+        let java_path = resolve_java(java_override);
+        let java_bin = std::path::Path::new(&java_path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let java_home = std::path::Path::new(&java_path)
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_string_lossy().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| java_bin.clone());
+        if java_bin.is_empty() {
+            format!("exec ./{} nogui", target)
+        } else {
+            format!(
+                "export PATH=\"{}:$PATH\"\nexport JAVA_HOME=\"{}\"\nexec ./{} nogui",
+                java_bin, java_home, target
+            )
+        }
+    } else {
+        let java = resolve_java(java_override);
+        format!("exec {} -Xmx{} -Xms{} -jar {} nogui", java, mem, mem, target)
+    };
+    let script = format!(
+        "#!/bin/bash\ncd $(dirname $0)\nexport EULA=true\n{}\n{}\n",
+        START_SCRIPT_MARKER, body
+    );
+    let path = dir.join("start.sh");
+    let _ = std::fs::write(&path, &script);
+    let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    script
 }
 
 pub fn download_server_jar(
@@ -6279,6 +6296,7 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
         update_check_interval_minutes: None,
         backup_retention_count: Some(5),
         max_logs: Some(10),
+        launch_target: None,
     };
 
     {
@@ -7111,6 +7129,10 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
         Some(s) => {
+            // Captured BEFORE the assignments below, otherwise the comparison is
+            // always against the new value.
+            let memory_changed = req.get("memory").and_then(|v| v.as_str()).map(|v| v != s.memory).unwrap_or(false);
+            let java_changed = req.get("java_override").and_then(|v| v.as_str()).map(|v| v != s.java_override).unwrap_or(false);
             if let Some(v) = req.get("name").and_then(|v| v.as_str()) { s.name = v.to_string(); }
             if let Some(v) = req.get("directory").and_then(|v| v.as_str()) { s.directory = std::path::PathBuf::from(v); }
             if let Some(v) = req.get("log_location").and_then(|v| v.as_str()) { s.log_location = v.to_string(); }
@@ -7126,6 +7148,14 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
             if let Some(v) = req.get("remove_old_logs").and_then(|v| v.as_i64()) { s.remove_old_logs = v as i32; }
             if let Some(v) = req.get("auto_start").and_then(|v| v.as_bool()) { s.auto_start = v; }
             if let Some(v) = req.get("crash_detection").and_then(|v| v.as_bool()) { s.crash_detection = v; }
+            // A stored memory/java_override is useless if start.sh still has the
+            // old values - regenerate it, but only when it is a script we generated
+            // (a modpack's own start.sh must be left alone).
+            if (memory_changed || java_changed) && start_script_is_ours(&s.directory) {
+                if let Some(target) = s.launch_target.clone() {
+                    write_start_script(&s.directory, &target, &s.memory, &s.java_override);
+                }
+            }
             let _ = save_servers_to_disk(&servers);
             HttpResponse::Ok().json(json!({"success": true, "message": "Config updated"}))
         }
