@@ -6453,8 +6453,26 @@ async fn get_settings(data: web::Data<AppState>) -> impl Responder {
     }))
 }
 
-async fn set_api_key(data: web::Data<AppState>, req: web::Json<serde_json::Value>) -> impl Responder {
-    let key = req.get("api_key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+async fn set_api_key(
+    http_req: HttpRequest,
+    data: web::Data<AppState>,
+    body: web::Json<serde_json::Value>,
+) -> impl Responder {
+    // The CurseForge key is an admin setting - a viewer must not be able to
+    // replace it. And an empty value must never be accepted: it silently wipes
+    // the stored key and every modpack feature then fails with a confusing 401.
+    if !is_admin(&http_req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let key = body
+        .get("api_key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if key.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "API key cannot be empty"}));
+    }
     let mut api_key = data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner());
     *api_key = key.clone();
     // Persist to file
