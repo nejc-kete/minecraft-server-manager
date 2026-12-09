@@ -1,0 +1,27 @@
+# Minepanel extras
+
+Installed by `scripts/install-extras.sh` (and automatically at the end of
+`scripts/install.sh`). Nothing here changes the panel program itself.
+
+| Folder | What | Installed to |
+|---|---|---|
+| `nginx/` | HTTPS front end: security headers, login rate limit, page fixes, compression, loads the add-ons | `/etc/nginx/sites-available/mc-panel`, `/etc/nginx/conf.d/` |
+| `web/` | Browser add-ons (reworked tabs, settings, 2FA login step…) | `/var/www/msm-ui/` |
+| `msm-updater/` | Helper service on `127.0.0.1:8090`: scheduled modpack updates, 2FA, password rules, file/player info, process cleanup, free ports, `.sh` permissions | `/opt/msm-updater/` |
+| `system/` | Firewall rule: the panel's own port is reachable only from the machine | `/etc/mc-panel-firewall.nft` |
+
+Install or update:
+
+```bash
+sudo bash scripts/install-extras.sh
+```
+
+Remove (the panel stays installed):
+
+```bash
+sudo bash scripts/install-extras.sh --uninstall
+```
+
+The installer creates a private certificate authority for HTTPS. Download
+`https://<server>/__msm/minepanel-ca.crt` and add it to your PC's trusted root
+certificates to remove the browser warning.

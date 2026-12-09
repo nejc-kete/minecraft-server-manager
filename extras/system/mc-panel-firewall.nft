@@ -1,0 +1,11 @@
+# Only localhost (nginx) may reach the mc-web-manager panel on plain HTTP 8081.
+# Own table so it never touches Docker's iptables-nft rules.
+table inet mc_panel
+delete table inet mc_panel
+table inet mc_panel {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iif "lo" accept
+        tcp dport 8081 drop
+    }
+}

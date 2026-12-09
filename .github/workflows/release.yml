@@ -33,10 +33,26 @@ jobs:
           printf '{"version":"%s","url":"%s"}\n' "$VERSION" "$ASSET" > manifest.json
           ls -lh mc-web-manager-*.zip manifest.json
 
+      # Full installer: scripts + extras + binary, laid out so that
+      # bootstrap.sh -> scripts/install.sh finds target/release/mc-web-manager
+      # and then runs scripts/install-extras.sh.
+      - name: Package installer
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          rm -rf pkg
+          mkdir -p pkg/target/release
+          cp -r scripts extras pkg/
+          cp target/release/mc-web-manager pkg/target/release/
+          cd pkg
+          zip -qr "../minepanel-installer-${VERSION}.zip" .
+          cd ..
+          ls -lh minepanel-installer-*.zip
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             mc-web-manager-*-linux-amd64.zip
+            minepanel-installer-*.zip
             manifest.json
           generate_release_notes: true

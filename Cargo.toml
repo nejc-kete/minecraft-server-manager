@@ -1,6 +1,6 @@
 [package]
 name = "mc-web-manager"
-version = "0.0.84"
+version = "0.0.90"
 edition = "2021"
 license-file = "LICENSE"
 description = "Web manager for Minecraft servers: multi-user, CurseForge, lifecycle automation"

@@ -1,0 +1,14 @@
+[Unit]
+Description=Firewall: keep mc-web-manager plain HTTP port 8081 localhost-only
+After=network-pre.target
+Wants=network-pre.target
+Before=network.target mc-web-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/mc-panel-firewall.nft
+ExecStop=/usr/sbin/nft delete table inet mc_panel
+
+[Install]
+WantedBy=multi-user.target

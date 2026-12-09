@@ -3089,7 +3089,7 @@ fn install_loader(
         &format!("Downloading {} {}...", loader, loader_version),
     );
     // Some maven repositories (esp. neoforge) require a User-Agent.
-    let ua = if loader == "neoforge" { Some("mc-web-manager/0.0.84") } else { None };
+    let ua = if loader == "neoforge" { Some(concat!("mc-web-manager/", env!("CARGO_PKG_VERSION"))) } else { None };
     let bytes = download_bytes_progressed(&url, ua, progress, server_id, "Downloading loader...")
         .map_err(|e| format!("Could not download {}: {}", loader, e))?;
     if bytes.is_empty() {
@@ -5676,7 +5676,7 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
 // ============ Manager self-update ============
 
 /// Bump this on every release. Must match the release tag (e.g. "v0.0.81").
-const MANAGER_VERSION: &str = "0.0.84";
+const MANAGER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// GitHub repository that publishes the manager's own releases. Used when no
 /// explicit update manifest is configured.
 const MANAGER_REPO: &str = "nejc-kete/minecraft-server-manager";

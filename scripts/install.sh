@@ -411,6 +411,16 @@ else
 fi
 
 # ============================================================
+# 12b. Extras: HTTPS, add-ons, helper service (skip with MSM_SKIP_EXTRAS=1)
+# ============================================================
+EXTRAS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-extras.sh"
+if [ -f "$EXTRAS_SCRIPT" ] && [ -z "${MSM_SKIP_EXTRAS:-}" ]; then
+    log "Installing extras (HTTPS, add-ons, helper service)..."
+    bash "$EXTRAS_SCRIPT" || warn "Extras failed; the panel itself is installed. Retry: sudo bash $EXTRAS_SCRIPT"
+    exit 0
+fi
+
+# ============================================================
 # 13. Print summary
 # ============================================================
 SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
