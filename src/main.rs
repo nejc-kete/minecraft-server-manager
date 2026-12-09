@@ -3007,6 +3007,9 @@ fn parse_cf_manifest(json: &serde_json::Value) -> Option<CfManifest> {
     })
 }
 
+/// Largest total uncompressed size `extract_zip_safely` accepts (20 GB).
+const MAX_UNZIPPED_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+
 /// Extract a zip without letting entries escape `dest` (path traversal) and
 /// without unpacking a zip bomb.
 fn extract_zip_safely(bytes: &[u8], dest: &str) -> Result<(), String> {
@@ -3025,8 +3028,13 @@ fn extract_zip_safely(bytes: &[u8], dest: &str) -> Result<(), String> {
             continue;
         }
         total = total.saturating_add(entry.size());
-        if total > 1024 * 1024 * 1024 {
-            return Err("Archive is too large (over 1 GB uncompressed)".to_string());
+        // Zip-bomb guard. Large modpacks unpack to well over 1 GB, so the
+        // limit is generous; it only stops archives that would fill the disk.
+        if total > MAX_UNZIPPED_BYTES {
+            return Err(format!(
+                "Archive is too large (over {} GB uncompressed)",
+                MAX_UNZIPPED_BYTES / (1024 * 1024 * 1024)
+            ));
         }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
