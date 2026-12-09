@@ -55,4 +55,6 @@ jobs:
             mc-web-manager-*-linux-amd64.zip
             minepanel-installer-*.zip
             manifest.json
-          generate_release_notes: true
+          # Use release-notes/<tag>.md when it exists, otherwise GitHub's automatic notes.
+          body_path: ${{ hashFiles(format('release-notes/{0}.md', github.ref_name)) != '' && format('release-notes/{0}.md', github.ref_name) || '' }}
+          generate_release_notes: ${{ hashFiles(format('release-notes/{0}.md', github.ref_name)) == '' }}
