@@ -181,10 +181,21 @@
 
   // ---- server options (admins): stop when empty, Java flags, memory warning
   var opts = null, optsT = 0;
-  function api(path, body) {
-    return fetch('/__msm/api/' + path, { method: body ? 'POST' : 'GET',
+  // Panel 0.0.94+ serves /servers/{id}/options itself; older panels use the helper.
+  var optNative = null;
+  function optFetch(body) {
+    var o = { method: body ? 'POST' : 'GET',
       headers: Object.assign({ Authorization: 'Bearer ' + tok() }, body ? { 'Content-Type': 'application/json' } : {}),
-      body: body ? JSON.stringify(body) : undefined }).then(function (r) {
+      body: body ? JSON.stringify(body) : undefined };
+    var helper = function () { return fetch('/__msm/api/server-options/' + encodeURIComponent(serverId), o); };
+    if (optNative === false) return helper();
+    return apiFetch('/servers/' + encodeURIComponent(serverId) + '/options', o).then(function (r) {
+      if (r.status === 404) { optNative = false; return helper(); }
+      optNative = true; return r;
+    });
+  }
+  function api(path, body) {
+    return optFetch(body).then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; });
       });
   }

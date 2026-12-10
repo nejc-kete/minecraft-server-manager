@@ -1,3 +1,4 @@
+mod maintenance;
 mod models;
 mod frontend;
 use models::*;
@@ -5023,6 +5024,9 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
+    // Memory cache cleaner and "stop when nobody plays" (see maintenance.rs)
+    maintenance::spawn_background(state.clone());
+
     // Auto-backup background task
     let auto_backup_state = state.clone();
     tokio::spawn(async move {
@@ -5166,6 +5170,7 @@ async fn main() -> std::io::Result<()> {
                         }
                     }
                     println!("[AUTO-BACKUP] Created backup for server {} : {}", id, backup_name);
+                    maintenance::cache_after("after backup", Some(id.clone()), 30);
                 } else {
                     eprintln!("[AUTO-BACKUP] Failed to create backup for server {}: {:?}", id, result.err());
                 }
@@ -5283,6 +5288,11 @@ async fn main() -> std::io::Result<()> {
             .route("/avatars/{username}", web::get().to(get_avatar))
             .route("/settings/manager", web::get().to(get_manager_status))
             .route("/settings/activity", web::get().to(get_activity))
+            .route("/settings/cache", web::get().to(maintenance::get_cache))
+            .route("/settings/cache", web::post().to(maintenance::set_cache))
+            .route("/settings/cache/clear", web::post().to(maintenance::clear_cache_now))
+            .route("/servers/{id}/options", web::get().to(maintenance::get_server_options))
+            .route("/servers/{id}/options", web::post().to(maintenance::set_server_options))
             .route("/settings/manager/config", web::post().to(save_manager_config_handler))
             .route("/settings/manager/check", web::post().to(check_manager_update))
             .route("/settings/manager/update", web::post().to(install_manager_update))
@@ -8834,6 +8844,7 @@ async fn create_backup(data: web::Data<AppState>, path: web::Path<String>, http_
 
             match result {
                 Ok(_) => {
+                    maintenance::cache_after("after backup", Some(server_id.clone()), 30);
                     HttpResponse::Ok().json(json!({"success": true, "backup": backup_name, "message": "Backup created (.zip)"}))
                 }
                 Err(e) => {

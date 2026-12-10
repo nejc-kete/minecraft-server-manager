@@ -1481,6 +1481,50 @@ def _tree_quiet(path, secs):
     return time.time() - newest > secs
 
 
+_native = {'at': 0, 'yes': False}
+
+
+def panel_native():
+    """True once the panel (0.0.94+) runs the cache cleaner and server options
+    itself. Checked at most every 5 minutes."""
+    if time.time() - _native['at'] < 300:
+        return _native['yes']
+    _native['at'] = time.time()
+    try:
+        panel.call('GET', '/settings/cache', timeout=60)
+        yes = True
+    except Exception:
+        yes = False
+    if yes and not _native['yes']:
+        migrate_to_panel()
+    _native['yes'] = yes
+    return yes
+
+
+def migrate_to_panel():
+    """Hand the cache settings and "stop when nobody plays" times to the panel once."""
+    with lock:
+        if state.get('migrated_native'):
+            return
+        c = dict(state.get('cache', {}))
+        idle = dict(state.get('idle_stop', {}))
+    try:
+        body = {k: c[k] for k in ('enabled', 'every_hours', 'on_stop', 'after_events', 'last_run') if k in c}
+        if body:
+            panel.call('POST', '/settings/cache', body)
+        for sid, n in idle.items():
+            panel.call('POST', '/servers/%s/options' % sid, {'idle_minutes': n})
+    except Exception as e:
+        log('native: could not hand settings to the panel yet: %s' % e)
+        _native['at'] = 0
+        return
+    with lock:
+        state['migrated_native'] = True
+        state.pop('idle_stop', None)
+        save_state(state)
+    log('native: the panel now runs the cache cleaner and server options (settings handed over)')
+
+
 def cache_cleaner():
     time.sleep(60)
     prev = {}
@@ -1488,6 +1532,9 @@ def cache_cleaner():
     bk_done = set()
     fresh = {}       # newly created server id -> first seen
     while True:
+        if panel_native():
+            time.sleep(60)
+            continue
         try:
             c = cache_cfg()
             if c['enabled']:
@@ -1650,6 +1697,8 @@ def idle_watcher():
     last_seen = {}
     while True:
         time.sleep(60)
+        if panel_native():
+            continue
         try:
             with lock:
                 idle = dict(state.get('idle_stop', {}))

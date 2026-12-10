@@ -261,10 +261,17 @@
     if (d.last_run) { m.className = 'saved mut'; m.textContent = 'Last freed ' + agoSec(d.last_run) + ' · ' + mb(d.last_freed) + (d.last_reason ? ' (' + d.last_reason + ')' : ''); }
     cmLoading = false;
   }
+  // Panel 0.0.94+ does this itself (/settings/cache); older panels use the helper.
+  var cmNative = null;
   async function cmApi(path, body) {
     var o = { headers: { Authorization: 'Bearer ' + tok() } };
     if (body) { o.method = 'POST'; o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
-    var r = await fetch('/__msm/api/' + path, o), d = {};
+    var r = null, d = {};
+    if (cmNative !== false) {
+      r = await apiFetch('/settings/' + path, o);
+      if (r.status === 404) { cmNative = false; r = null; } else cmNative = true;
+    }
+    if (!r) r = await fetch('/__msm/api/' + path, o);
     try { d = await r.json(); } catch (e) {}
     if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
     return d;
