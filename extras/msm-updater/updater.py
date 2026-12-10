@@ -1746,6 +1746,12 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def client_ip_header(self):
+        """The browser's address as nginx saw it (X-Real-IP is set by nginx, never
+        taken from the browser), passed on so the panel's activity log shows it."""
+        ip = (self.headers.get('X-Real-IP') or '').strip()
+        return {'X-Forwarded-For': ip} if re.match(r'^[0-9a-fA-F:.]{2,45}$', ip) else {}
+
     def authorised(self, any_role=False):
         """Admin session (or, with any_role, any signed-in user: viewer, user)."""
         auth = self.headers.get('Authorization', '')
@@ -1820,6 +1826,7 @@ class H(BaseHTTPRequestHandler):
             self.send(400 if 'characters' in err else 403, {'error': err})
             return True
         h = {k: v for k, v in ((k, self.headers.get(k)) for k in ('Authorization', 'Cookie', 'Content-Type')) if v}
+        h.update(self.client_ip_header())
         req = urllib.request.Request(PANEL + self.path, data=raw if method in ('POST', 'PUT') else None, headers=h, method=method)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -1860,7 +1867,7 @@ class H(BaseHTTPRequestHandler):
             # never through the website; refuse it here like a wrong password
             return self.send(401, {'error': 'Invalid credentials'})
         fwd = json.dumps(body).encode()
-        req = urllib.request.Request(PANEL + '/login', data=fwd, headers={'Content-Type': 'application/json'}, method='POST')
+        req = urllib.request.Request(PANEL + '/login', data=fwd, headers=dict({'Content-Type': 'application/json'}, **self.client_ip_header()), method='POST')
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 code, data, hdrs = r.status, r.read(), r.headers
