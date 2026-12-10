@@ -189,7 +189,10 @@
       body: body ? JSON.stringify(body) : undefined };
     var helper = function () { return fetch('/__msm/api/server-options/' + encodeURIComponent(serverId), o); };
     if (optNative === false) return helper();
-    return apiFetch('/servers/' + encodeURIComponent(serverId) + '/options', o).then(function (r) {
+    // apiFetch adds the panel's own login; the helper-style header would
+    // send the 'cookie' placeholder as a token and get the user signed out
+    var po = { method: o.method, body: o.body, headers: body ? { 'Content-Type': 'application/json' } : {} };
+    return apiFetch('/servers/' + encodeURIComponent(serverId) + '/options', po).then(function (r) {
       if (r.status === 404) { optNative = false; return helper(); }
       optNative = true; return r;
     });

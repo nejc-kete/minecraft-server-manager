@@ -268,7 +268,10 @@
     if (body) { o.method = 'POST'; o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
     var r = null, d = {};
     if (cmNative !== false) {
-      r = await apiFetch('/settings/' + path, o);
+      // apiFetch adds the panel's own login (the HttpOnly session cookie when
+      // the stored token is only the 'cookie' placeholder) - don't override it
+      var po = { method: o.method, body: o.body, headers: o.body ? { 'Content-Type': 'application/json' } : {} };
+      r = await apiFetch('/settings/' + path, po);
       if (r.status === 404) { cmNative = false; r = null; } else cmNative = true;
     }
     if (!r) r = await fetch('/__msm/api/' + path, o);

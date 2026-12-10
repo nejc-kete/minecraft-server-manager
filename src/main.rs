@@ -5319,6 +5319,11 @@ fn bearer_token(headers: &actix_web::http::header::HeaderMap) -> Option<String> 
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.trim())
+        // an empty token or the 'cookie' placeholder (kept in the browser
+        // when the real session is the HttpOnly mc_session cookie) is not a
+        // token: fall back to the cookie instead of failing the request
+        .filter(|s| !s.is_empty() && *s != "cookie")
         .map(|s| s.to_string())
 }
 
