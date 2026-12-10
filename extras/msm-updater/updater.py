@@ -311,6 +311,7 @@ def run_job(sid, reason, check_only=False):
             return
         running.add(sid)
         cfg = dict(state['servers'].get(sid, {}))
+    installed = False
     try:
         set_status(sid, 'Checking for updates…')
         chk = panel.call('GET', '/servers/%s/update/check' % sid)
@@ -379,6 +380,7 @@ def run_job(sid, reason, check_only=False):
             time.sleep(6)  # let the .sh helper mark new scripts executable
             panel.call('POST', '/servers/%s/start' % sid)
             restarted = ' · restarted'
+        installed = True
         add_history(sid, 'ok', 'Updated %s → %s%s%s%s' % (cur, latest, ' · backup made' if backed else '', ' · launch settings fixed' if fixed else '', restarted))
     except Exception as e:
         traceback.print_exc()
@@ -387,7 +389,10 @@ def run_job(sid, reason, check_only=False):
         with lock:
             running.discard(sid)
         set_status(sid, '')
-        cache_after('after modpack update', sid)
+        # only after a real install - a plain "check for updates" must not
+        # trigger a cache clear
+        if installed:
+            cache_after('after modpack update', sid)
 
 
 def run_version(sid, file_id, label):
@@ -398,6 +403,7 @@ def run_version(sid, file_id, label):
         running.add(sid)
         state['servers'].setdefault(sid, {})['job'] = {'type': 'version', 'label': label, 'started': int(time.time())}
         save_state(state)
+    installed = False
     try:
         s = server_entry(sid)
         was_running = bool(s and s.get('status') == 'Running')
@@ -429,6 +435,7 @@ def run_version(sid, file_id, label):
             set_status(sid, 'Starting server\u2026')
             time.sleep(6)
             panel.call('POST', '/servers/%s/start' % sid)
+        installed = True
         add_history(sid, 'ok', 'Installed %s (chosen by hand) \u00b7 backup made%s%s' % (label, ' \u00b7 launch settings fixed' if fixed else '', ' \u00b7 restarted' if was_running else ''))
     except Exception as e:
         traceback.print_exc()
@@ -441,7 +448,10 @@ def run_version(sid, file_id, label):
                 st_['job']['finished'] = int(time.time())
             save_state(state)
         set_status(sid, '')
-        cache_after('after modpack update', sid)
+        # only after a real install - a plain "check for updates" must not
+        # trigger a cache clear
+        if installed:
+            cache_after('after modpack update', sid)
 
 
 def scheduler():
@@ -1310,11 +1320,13 @@ def _evict(files):
 
 
 def _cache_targets(only_sid=None, include_running=False):
-    """Folders to clear: stopped servers whole, running servers only their backups folder."""
-    try:
-        status = {s.get('id'): s.get('status') for s in panel.call('GET', '/servers')}
-    except Exception:
-        status = {}
+    """Folders to clear: only files written once and rarely read again.
+
+    A server's mods, libraries, configs and world are what Minecraft reads on
+    every start; clearing them made starts crawl on slow disks, so they are
+    never cleared. Per server only backups/, crash-reports/ and logs/ are.
+    include_running is kept for API compatibility and no longer matters.
+    """
     dirs = []
     try:
         names = os.listdir(SERVERS_DIR)
@@ -1326,11 +1338,10 @@ def _cache_targets(only_sid=None, include_running=False):
         p = os.path.join(SERVERS_DIR, sid)
         if not os.path.isdir(p) or os.path.islink(p):
             continue
-        st = status.get(sid)
-        if include_running or st in (None, 'Stopped', 'Error'):
-            dirs.append(p)
-        else:
-            dirs.append(os.path.join(p, 'backups'))
+        for sub in ('backups', 'crash-reports', 'logs'):
+            q = os.path.join(p, sub)
+            if os.path.isdir(q) and not os.path.islink(q):
+                dirs.append(q)
     if not only_sid:
         dirs += _panel_paths()
     return dirs
@@ -1341,7 +1352,8 @@ def _panel_paths():
     out = []
     try:
         for e in os.scandir(PANEL_DIR):
-            if e.name != 'servers' and not e.is_symlink():
+            # the running panel program itself is needed, leave it cached
+            if e.name not in ('servers', 'mc-web-manager') and not e.is_symlink():
                 out.append(e.path)
     except OSError:
         pass
@@ -1392,10 +1404,13 @@ def clear_cache(reason, only_sid=None, include_running=None, paths=None):
 
 def cache_status():
     c = cache_cfg()
+    # what the cleaner may free (backups, logs, update files) ...
     files = []
-    files += _files_under(SERVERS_DIR)
-    for d in _panel_paths():
+    for d in _cache_targets():
         files += _files_under(d) if os.path.isdir(d) else [d]
+    # ... and what it always keeps: the files servers read to run
+    clearable = set(files)
+    game = [f for f in _files_under(SERVERS_DIR) if f not in clearable]
     mi = {}
     try:
         with open('/proc/meminfo') as fh:
@@ -1407,7 +1422,7 @@ def cache_status():
     return {'enabled': c['enabled'], 'every_hours': c['every_hours'], 'on_stop': c['on_stop'], 'running': c['running'],
             'after_events': c['after_events'],
             'last_run': c.get('last_run'), 'last_freed': c.get('last_freed'), 'last_reason': c.get('last_reason'),
-            'panel_cached': _cached_bytes(files), 'system_cached': mi.get('Cached', 0) + mi.get('Buffers', 0),
+            'panel_cached': _cached_bytes(files), 'game_cached': _cached_bytes(game), 'system_cached': mi.get('Cached', 0) + mi.get('Buffers', 0),
             'mem_total': mi.get('MemTotal', 0), 'mem_available': mi.get('MemAvailable', 0)}
 
 
@@ -1518,6 +1533,155 @@ def cache_cleaner():
         time.sleep(30)
 
 
+
+# ---------------------------------------------------------------------------
+# Per-server options: stop when nobody plays, recommended Java flags, memory
+# ---------------------------------------------------------------------------
+
+# Aikar's G1 flags (https://docs.papermc.io/paper/aikars-flags), minus
+# -XX:+AlwaysPreTouch: that reserves the whole -Xmx at start, which on a
+# machine where the limits are close to the total RAM does more harm than good.
+AIKAR_BASE = ['-XX:+UseG1GC', '-XX:+ParallelRefProcEnabled', '-XX:MaxGCPauseMillis=200',
+              '-XX:+UnlockExperimentalVMOptions', '-XX:+DisableExplicitGC', '-XX:G1ReservePercent=20',
+              '-XX:G1HeapWastePercent=5', '-XX:G1MixedGCCountTarget=4', '-XX:InitiatingHeapOccupancyPercent=15',
+              '-XX:G1MixedGCLiveThresholdPercent=90', '-XX:G1RSetUpdatingPauseTimePercent=5',
+              '-XX:SurvivorRatio=32', '-XX:+PerfDisableSharedMem', '-XX:MaxTenuringThreshold=1']
+AIKAR_SMALL = ['-XX:G1NewSizePercent=30', '-XX:G1MaxNewSizePercent=40', '-XX:G1HeapRegionSize=8M']
+AIKAR_LARGE = ['-XX:G1NewSizePercent=40', '-XX:G1MaxNewSizePercent=50', '-XX:G1HeapRegionSize=16M']
+OTHER_GC = ('-XX:+UseZGC', '-XX:+UseShenandoahGC', '-XX:+UseParallelGC', '-XX:+UseSerialGC')
+
+
+def _flag_key(tok):
+    t = tok.split('=', 1)[0]
+    return t.replace('-XX:+', '-XX:').replace('-XX:-', '-XX:')
+
+
+AIKAR_KEYS = {_flag_key(t) for t in AIKAR_BASE + AIKAR_SMALL + AIKAR_LARGE}
+
+
+def _java_args(sid):
+    """(path to variables.txt, full text, JAVA_ARGS tokens) or (None, None, None)."""
+    vt = os.path.join(SERVERS_DIR, sid, 'variables.txt')
+    try:
+        with open(vt) as fh:
+            txt = fh.read()
+    except OSError:
+        return None, None, None
+    m = re.search(r'(?m)^JAVA_ARGS="([^"\n]*)"', txt)
+    if not m:
+        return None, None, None
+    return vt, txt, m.group(1).split()
+
+
+def jvm_flags_info(sid):
+    vt, _, toks = _java_args(sid)
+    if vt is None:
+        return {'supported': False, 'enabled': False, 'conflict': None}
+    have = {_flag_key(t) for t in toks}
+    conflict = next((t for t in toks if t in OTHER_GC), None)
+    return {'supported': True, 'conflict': conflict,
+            'enabled': '-XX:G1HeapRegionSize' in have and '-XX:MaxGCPauseMillis' in have}
+
+
+def jvm_flags_set(sid, enabled):
+    vt, txt, toks = _java_args(sid)
+    if vt is None:
+        raise ValueError("This server has no JAVA_ARGS in variables.txt, so the flags can't be set here")
+    if enabled and any(t in OTHER_GC for t in toks):
+        raise ValueError('This server already uses a different garbage collector')
+    keep = [t for t in toks if _flag_key(t) not in AIKAR_KEYS]
+    if enabled:
+        x = next((XMX_RE.search(t) for t in keep if XMX_RE.search(t)), None)
+        gb = (int(x.group(1)) if x.group(2) in 'Gg' else int(x.group(1)) / 1024) if x else 4
+        keep += AIKAR_BASE + (AIKAR_LARGE if gb >= 12 else AIKAR_SMALL)
+    new = re.sub(r'(?m)^JAVA_ARGS="[^"\n]*"', lambda _m: 'JAVA_ARGS="%s"' % ' '.join(keep), txt, count=1)
+    tmp = vt + '.msm-tmp'
+    with open(tmp, 'w') as fh:
+        fh.write(new)
+    st = os.stat(vt)
+    os.chmod(tmp, st.st_mode & 0o777)
+    os.replace(tmp, vt)
+
+
+def _mem_total_gb():
+    try:
+        with open('/proc/meminfo') as fh:
+            for line in fh:
+                if line.startswith('MemTotal:'):
+                    return round(int(line.split()[1]) / 1048576, 1)
+    except OSError:
+        pass
+    return None
+
+
+def server_options(sid):
+    with lock:
+        idle = int(state.get('idle_stop', {}).get(sid, 0))
+    ov = servers_overview()
+    try:
+        status = {s.get('id'): s.get('status') for s in panel.call('GET', '/servers')}
+    except Exception:
+        status = {}
+    others = sum((ov.get(k, {}).get('memory_gb') or 0) for k, st in status.items()
+                 if k != sid and st in ('Running', 'Starting'))
+    return {'idle_minutes': idle, 'jvm': jvm_flags_info(sid),
+            'memory_gb': ov.get(sid, {}).get('memory_gb'), 'mem_total_gb': _mem_total_gb(),
+            'other_running_gb': others}
+
+
+def set_server_options(sid, body):
+    if 'idle_minutes' in body:
+        n = int(body.get('idle_minutes') or 0)
+        if n not in (0, 10, 15, 30, 60, 120, 240):
+            raise ValueError('Choose off, 10, 15, 30, 60, 120 or 240 minutes')
+        with lock:
+            d = state.setdefault('idle_stop', {})
+            if n:
+                d[sid] = n
+            else:
+                d.pop(sid, None)
+            save_state(state)
+    if 'jvm_flags' in body:
+        jvm_flags_set(sid, bool(body.get('jvm_flags')))
+
+
+def idle_watcher():
+    """Stop a server once nobody has been online for its idle time."""
+    last_seen = {}
+    while True:
+        time.sleep(60)
+        try:
+            with lock:
+                idle = dict(state.get('idle_stop', {}))
+                busy = set(running)
+            if not idle:
+                last_seen.clear()
+                continue
+            now = time.time()
+            for sid, minutes in idle.items():
+                try:
+                    s = panel.call('GET', '/servers/%s' % sid)
+                except Exception:
+                    continue
+                if s.get('status') != 'Running':
+                    last_seen.pop(sid, None)       # counts again from the next start
+                    continue
+                if (s.get('players') or 0) > 0 or sid in busy:
+                    last_seen[sid] = now
+                    continue
+                since = last_seen.setdefault(sid, now)
+                if now - since >= minutes * 60:
+                    log('idle: stopping %s after %d min with nobody online' % (sid, minutes))
+                    try:
+                        panel.call('POST', '/servers/%s/stop' % sid)
+                        add_history(sid, 'info', 'Stopped after %d min with nobody online' % minutes)
+                    except Exception as e:
+                        log('idle: could not stop %s: %s' % (sid, e))
+                    last_seen.pop(sid, None)
+        except Exception:
+            traceback.print_exc()
+
+
 class H(BaseHTTPRequestHandler):
     server_version = 'msm-updater'
 
@@ -1533,7 +1697,8 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
-    def authorised(self):
+    def authorised(self, any_role=False):
+        """Admin session (or, with any_role, any signed-in user: viewer, user)."""
         auth = self.headers.get('Authorization', '')
         if auth in ('Bearer ', 'Bearer cookie'):   # header required: a plain cross-site request can't add it
             # the browser keeps only a placeholder; the real session is the HttpOnly mc_session cookie
@@ -1542,18 +1707,18 @@ class H(BaseHTTPRequestHandler):
         if not auth.startswith('Bearer ') or len(auth) > 500 or len(auth) < 17:
             return False
         hit = _auth_cache.get(auth)
-        if hit and hit > time.time():
-            return True
+        if hit and hit[0] > time.time():
+            return hit[1] == 'admin' or any_role
         try:
             p = panel._raw('GET', '/settings/profile', token=auth[7:], timeout=10)
-            ok = p.get('permission_level') == 'admin'
+            role = p.get('permission_level') or ''
         except Exception:
             return False
-        if ok:
+        if role in ('admin', 'user', 'viewer'):
             if len(_auth_cache) > 50:
                 _auth_cache.clear()
-            _auth_cache[auth] = time.time() + 60
-        return ok
+            _auth_cache[auth] = (time.time() + 60, role)
+        return role == 'admin' or (any_role and role in ('user', 'viewer'))
 
     def route(self):
         m = re.match(r'^/__msm/api/schedule/([^/]+)(/run|/install/(\d{1,12}))?$', self.path.split('?')[0])
@@ -1577,6 +1742,10 @@ class H(BaseHTTPRequestHandler):
 
     def labels_route(self):
         m = re.match(r'^/__msm/api/backups/([^/?]+)/labels$', self.path.split('?')[0])
+        return m.group(1) if m and ID_RE.match(m.group(1)) else None
+
+    def opts_route(self):
+        m = re.match(r'^/__msm/api/server-options/([^/?]+)$', self.path.split('?')[0])
         return m.group(1) if m and ID_RE.match(m.group(1)) else None
 
     def props_route(self):
@@ -1636,6 +1805,11 @@ class H(BaseHTTPRequestHandler):
             body = {}
         otp = body.pop('otp', None)
         user = str(body.get('username') or '')
+        sysu = _system_user()
+        if sysu and user.strip().lower() == sysu.lower():
+            # the helper's own account signs in to the panel directly (127.0.0.1:8081),
+            # never through the website; refuse it here like a wrong password
+            return self.send(401, {'error': 'Invalid credentials'})
         fwd = json.dumps(body).encode()
         req = urllib.request.Request(PANEL + '/login', data=fwd, headers={'Content-Type': 'application/json'}, method='POST')
         try:
@@ -1732,7 +1906,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401, {'error': 'Admins only'})
             return self.send(200, cache_status())
         if self.path.split('?')[0] == '/__msm/api/servers-overview':
-            if not self.authorised():
+            if not self.authorised(any_role=True):
                 return self.send(401, {'error': 'Admins only'})
             return self.send(200, servers_overview())
         if self.path.split('?')[0].startswith('/__msm/api/2fa'):
@@ -1749,7 +1923,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'username': ''})
         psid_, pop = self.players_route()
         if psid_ and not pop:
-            if not self.authorised():
+            if not self.authorised(any_role=True):
                 return self.send(401, {'error': 'Admins only'})
             try:
                 return self.send(200, players_info(psid_))
@@ -1778,8 +1952,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, read_props(psid))
             except ValueError as e:
                 return self.send(400, {'error': str(e)})
-        if self.path.split('?')[0] == '/__msm/api/cpu':
+        osid = self.opts_route()
+        if osid:
             if not self.authorised():
+                return self.send(401, {'error': 'Admins only'})
+            return self.send(200, server_options(osid))
+        if self.path.split('?')[0] == '/__msm/api/cpu':
+            if not self.authorised(any_role=True):
                 return self.send(401, {'error': 'Admins only'})
             cpu_wanted[0] = time.time()
             return self.send(200, {'cores': CORES, 'servers': dict(cpu_now)})
@@ -1797,6 +1976,17 @@ class H(BaseHTTPRequestHandler):
             return self.twofa('POST')
         if self.path.startswith('/settings/') and self.gate('POST'):
             return
+        osid = self.opts_route()
+        if osid:
+            if not self.authorised():
+                return self.send(401, {'error': 'Admins only'})
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+                body = json.loads(self.rfile.read(min(n, 2000)) or b'{}')
+                set_server_options(osid, body)
+            except (ValueError, OSError) as e:
+                return self.send(400, {'error': str(e)})
+            return self.send(200, server_options(osid))
         if self.path.split('?')[0] in ('/__msm/api/cache', '/__msm/api/cache/clear'):
             if not self.authorised():
                 return self.send(401, {'error': 'Admins only'})
@@ -1953,5 +2143,6 @@ if __name__ == '__main__':
     threading.Thread(target=port_keeper, daemon=True).start()
     threading.Thread(target=sh_fixer, daemon=True).start()
     threading.Thread(target=cache_cleaner, daemon=True).start()
+    threading.Thread(target=idle_watcher, daemon=True).start()
     log('msm-updater listening on %s:%d' % LISTEN)
     ThreadingHTTPServer(LISTEN, H).serve_forever()

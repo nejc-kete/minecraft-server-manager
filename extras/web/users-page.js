@@ -12,7 +12,7 @@
   var oldWrap = pane.firstElementChild;
   if (!oldWrap) return;
   var MIN = 10, NAME = /^[A-Za-z0-9_.-]{2,32}$/;
-  var ROLES = [['viewer', 'Viewer', 'Sees servers, logs and players'], ['user', 'User', 'Also starts, stops and uses the console'], ['admin', 'Admin', 'Everything, including settings and users']];
+  var ROLES = [['viewer', 'Viewer', 'Sees servers, logs and players'], ['user', 'User', 'Also starts, stops, makes backups and uses the console'], ['admin', 'Admin', 'Everything, including files, settings and users']];
 
   var css = document.createElement('style');
   css.textContent = [

@@ -30,7 +30,10 @@ jobs:
           zip -q "../mc-web-manager-${VERSION}-linux-amd64.zip" mc-web-manager
           cd ..
           ASSET="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/mc-web-manager-${VERSION}-linux-amd64.zip"
-          printf '{"version":"%s","url":"%s"}\n' "$VERSION" "$ASSET" > manifest.json
+          # The panel refuses to install a download whose SHA-256 does not
+          # match the one published here.
+          SHA256="$(sha256sum "mc-web-manager-${VERSION}-linux-amd64.zip" | cut -d' ' -f1)"
+          printf '{"version":"%s","url":"%s","sha256":"%s"}\n' "$VERSION" "$ASSET" "$SHA256" > manifest.json
           ls -lh mc-web-manager-*.zip manifest.json
 
       # Full installer: scripts + extras + binary, laid out so that

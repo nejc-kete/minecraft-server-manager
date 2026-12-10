@@ -180,8 +180,10 @@ install_rust() {
 # ============================================================
 if ! id "$APP_USER" &>/dev/null; then
     log "Creating user: $APP_USER"
-    useradd -r -m -s /bin/bash "$APP_USER"
+    useradd -r -m -s /usr/sbin/nologin "$APP_USER"
 fi
+# Service account: no interactive login (also on upgrades)
+usermod -s /usr/sbin/nologin "$APP_USER" 2>/dev/null || true
 
 # ============================================================
 # 6. Create directories
@@ -328,6 +330,8 @@ EOF
 
 # Set ownership
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+# worlds, backups and server.properties are only for the panel account
+chmod 750 "$APP_DIR"
 
 # ============================================================
 # 9. Configure firewall

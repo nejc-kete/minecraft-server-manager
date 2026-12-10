@@ -43,12 +43,15 @@ backup() {   # backup <file>...
 # ------------------------------------------------------------------ uninstall
 if [ "${1:-}" = "--uninstall" ]; then
     log "Removing Minepanel extras (the panel itself stays installed)..."
-    systemctl disable --now msm-updater mc-panel-firewall 2>/dev/null || true
+    systemctl disable --now msm-updater mc-panel-firewall minepanel-geo-update.timer 2>/dev/null || true
     rm -f /etc/systemd/system/msm-updater.service /etc/systemd/system/mc-panel-firewall.service \
           /etc/systemd/system/msm-updater.service.d/memory.conf /etc/systemd/system/mc-web-manager.service.d/memory.conf \
           /etc/systemd/system/msm-updater.service.d/hardening.conf /etc/systemd/system/mc-web-manager.service.d/hardening.conf \
           /etc/nginx/sites-enabled/mc-panel /etc/nginx/sites-available/mc-panel \
-          /etc/nginx/conf.d/mc-panel-gzip.conf /etc/nginx/conf.d/mc-panel-login-limit.conf /etc/mc-panel-firewall.nft
+          /etc/nginx/conf.d/mc-panel-gzip.conf /etc/nginx/conf.d/mc-panel-login-limit.conf /etc/mc-panel-firewall.nft \
+          /etc/nginx/conf.d/mc-panel-geo.conf /etc/nginx/minepanel-geo-allow.conf /etc/nginx/minepanel-geo-allow.conf.prev \
+          /usr/local/sbin/minepanel-geo-update /etc/systemd/system/minepanel-geo-update.service \
+          /etc/systemd/system/minepanel-geo-update.timer
     rm -rf "$WEB_DIR" "$HELPER_DIR"
     [ -e /etc/nginx/sites-available/default ] && ln -sf /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
     systemctl daemon-reload
@@ -124,6 +127,15 @@ fi
 log "Configuring nginx..."
 backup /etc/nginx/sites-available/mc-panel /etc/nginx/nginx.conf /etc/nginx/conf.d/mc-panel-gzip.conf \
        /etc/nginx/conf.d/mc-panel-login-limit.conf /etc/nginx/conf.d/connection-upgrade.conf
+# Country allow-list: COUNTRIES in /etc/default/minepanel-geo (empty = everyone; local networks always
+# allowed). First install: set it with MSM_ALLOW_COUNTRIES="SI" (or "SI HR AT").
+if [ ! -f /etc/default/minepanel-geo ]; then
+    printf '# Countries (two-letter codes) allowed to open the web panel, e.g. COUNTRIES="SI" or "SI HR AT".\n# Empty = everyone. Local networks are always allowed. Apply: sudo minepanel-geo-update\nCOUNTRIES="%s"\n' \
+        "$(printf '%s' "${MSM_ALLOW_COUNTRIES:-}" | tr -cd 'A-Za-z ,')" > /etc/default/minepanel-geo
+fi
+[ -f /etc/nginx/minepanel-geo-allow.conf ] || printf '# filled by minepanel-geo-update\n0.0.0.0/0 1;\n::/0 1;\n' > /etc/nginx/minepanel-geo-allow.conf
+install -m 755 "$SRC/system/minepanel-geo-update" /usr/local/sbin/minepanel-geo-update
+cp "$SRC/system/minepanel-geo-update.service" "$SRC/system/minepanel-geo-update.timer" /etc/systemd/system/
 cp "$SRC"/nginx/conf.d/*.conf /etc/nginx/conf.d/
 sed "s#127\.0\.0\.1:8081#127.0.0.1:$PANEL_PORT#g" "$SRC/nginx/mc-panel.conf" > /etc/nginx/sites-available/mc-panel
 ln -sf /etc/nginx/sites-available/mc-panel /etc/nginx/sites-enabled/mc-panel
@@ -133,6 +145,9 @@ sed -i 's/^\s*worker_processes\s\+auto;/worker_processes 1;/' /etc/nginx/nginx.c
 nginx -t >/dev/null 2>&1 || { nginx -t; err "nginx configuration test failed (old files are in $BACKUP)"; }
 systemctl enable -q nginx
 systemctl reload nginx 2>/dev/null || systemctl restart nginx
+systemctl daemon-reload
+/usr/local/sbin/minepanel-geo-update || warn "Country list not updated; the previous one stays in use"
+systemctl enable -q --now minepanel-geo-update.timer
 
 # ------------------------------------------------------------------ 5. firewall
 log "Restricting the panel's plain-HTTP port $PANEL_PORT to this machine..."

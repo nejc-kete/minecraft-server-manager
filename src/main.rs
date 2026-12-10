@@ -2771,9 +2771,26 @@ pub fn is_process_running(pid: i32) -> bool {
 /// SIGKILL a process by pid. Refuses pid <= 1: a pid file is writable by the
 /// `user` role, and `kill -9 -1` / `kill -9 0` would take down every process
 /// the manager owns (including the manager).
+/// Lower the calling thread to nice 10 and the lowest best-effort disk
+/// priority (Linux applies both per thread). Used for backup threads, which
+/// are not reused, since an unprivileged process cannot raise them back.
+pub fn lower_this_thread_priority() {
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+        // ioprio_set(IOPRIO_WHO_PROCESS, tid, IOPRIO_CLASS_BE << 13 | 7)
+        libc::syscall(libc::SYS_ioprio_set, 1, tid as libc::c_long, ((2 << 13) | 7) as libc::c_long);
+    }
+}
+
 pub fn kill_pid_force(pid: i32) {
     if pid > 1 {
         unsafe {
+            // Servers run in their own process group (launch_server), so kill
+            // the whole group: a start script's Java child would otherwise
+            // survive, keep the world open and leave the server stuck in
+            // Stopping. If pid leads no group this is a harmless ESRCH.
+            libc::kill(-pid, libc::SIGKILL);
             libc::kill(pid, libc::SIGKILL);
         }
     }
@@ -4275,6 +4292,15 @@ pub fn apply_server_properties(dir: &str, name: &str, ip: &str, port: &str) {
     if !has_motd { lines.push(format!("motd={}", name)); }
     if !has_ip { lines.push(format!("server-ip={}", ip)); }
     if !has_port { lines.push(format!("server-port={}", port)); }
+    // New servers start with the whitelist on, so only players added in
+    // Config -> Whitelist can join. Only when the file has no whitelist line
+    // yet (a brand-new server): an existing choice is never overridden.
+    if !lines.iter().any(|l| l.starts_with("white-list=")) {
+        lines.push("white-list=true".to_string());
+        if !lines.iter().any(|l| l.starts_with("enforce-whitelist=")) {
+            lines.push("enforce-whitelist=true".to_string());
+        }
+    }
     let _ = std::fs::write(&props_path, lines.join("\n") + "\n");
 }
 
@@ -4483,6 +4509,9 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
+        // Own process group: start.sh/run.sh launch Java as a child, and a
+        // force-stop must kill Java too (see kill_pid_force), not just the script.
+        .process_group(0)
         .spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -4829,8 +4858,16 @@ async fn main() -> std::io::Result<()> {
         .unwrap_or_else(|_| "8081".to_string())
         .parse()
         .unwrap_or(8081);
+    // Address to listen on. Behind nginx (install-extras) this is 127.0.0.1,
+    // so the panel is only reachable through HTTPS; a plain install keeps
+    // 0.0.0.0 so the panel stays reachable directly.
+    let bind_addr = std::env::var("MC_BIND")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+        .unwrap_or_else(|| "0.0.0.0".to_string());
     println!("Starting Minecraft Server Manager in Rust...");
-    println!("Access at: http://0.0.0.0:{}", port);
+    println!("Access at: http://{}:{}", bind_addr, port);
 
     let servers_data = std::sync::RwLock::new(HashMap::new());
     {
@@ -4933,14 +4970,19 @@ async fn main() -> std::io::Result<()> {
         let boot_state = state.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            // Servers that were running when a panel update restarted the panel
+            let resume = take_resume_servers();
             let targets: Vec<(String, i32)> = {
                 let servers = boot_state.servers.read().unwrap_or_else(|e| e.into_inner());
                 servers
                     .iter()
-                    .filter(|(_, s)| s.auto_start && s.status != ServerStatus::Running)
+                    .filter(|(id, s)| (s.auto_start || resume.contains(id)) && s.status != ServerStatus::Running)
                     .map(|(id, s)| (id.clone(), s.autostart_delay))
                     .collect()
             };
+            if !resume.is_empty() {
+                eprintln!("[update] starting {} server(s) that were running before the update", resume.len());
+            }
             if targets.is_empty() {
                 return;
             }
@@ -4968,43 +5010,30 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
-    // Manager auto-update-check background task (60s tick; honours the configured interval)
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let cfg = load_manager_config();
-            if !cfg.auto_check {
-                continue;
+    // Manager auto-update background task (60s tick). Checks on the configured
+    // interval; an update found with auto-install on waits for empty servers
+    // (safe updates), then stops them cleanly and starts them again afterwards.
+    {
+        let upd_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                auto_update_tick(&upd_state).await;
             }
-            let interval = match cfg.update_check_interval_minutes {
-                Some(m) if m > 0 => m,
-                _ => continue,
-            };
-            let due = minutes_since_last_check(&cfg).map(|m| m >= interval as i64).unwrap_or(true);
-            if !due {
-                continue;
-            }
-            if let Ok(rel) = fetch_manager_manifest() {
-                let newer = is_newer(&rel.version, MANAGER_VERSION);
-                let mut updated = load_manager_config();
-                updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
-                updated.last_known_latest = Some(rel.version.clone());
-                save_manager_config(&updated);
-                if newer && updated.auto_install && rel.download_target().is_some() {
-                    match download_and_install_manager(&rel) {
-                        Ok(msg) => eprintln!("[manager] auto-update: {}", msg),
-                        Err(e) => eprintln!("[manager] auto-update FAILED: {}", e),
-                    }
-                }
-            }
-        }
-    });
+        });
+    }
 
     // Auto-backup background task
     let auto_backup_state = state.clone();
     tokio::spawn(async move {
+        // Lighter backups: a server nobody played on since its last backup is
+        // skipped (its world has nothing new worth keeping), and backups are
+        // written at low CPU and disk priority so they don't cause lag spikes.
+        let mut played_since_backup: HashMap<String, bool> = HashMap::new();
+        let mut skip_until: HashMap<String, chrono::DateTime<chrono::Utc>> = HashMap::new();
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+            let to_backup = {
             let servers = auto_backup_state.servers.read().unwrap_or_else(|e| e.into_inner());
             let now = chrono::Utc::now();
             let mut to_backup = Vec::new();
@@ -5012,6 +5041,9 @@ async fn main() -> std::io::Result<()> {
                 // Only backup running servers
                 if s.status != ServerStatus::Running {
                     continue;
+                }
+                if count_online_players(&s.directory.to_string_lossy()) > 0 {
+                    played_since_backup.insert(id.clone(), true);
                 }
                 if let Some(interval) = s.backup_interval_minutes {
                     if interval == 0 { continue; }
@@ -5026,12 +5058,24 @@ async fn main() -> std::io::Result<()> {
                         }
                         None => true,
                     };
+                    if should_backup && skip_until.get(id).map(|t| *t > now).unwrap_or(false) {
+                        continue;
+                    }
+                    // unknown (panel just started) counts as played: back up once
+                    let played = *played_since_backup.get(id).unwrap_or(&true);
+                    if should_backup && !played && s.last_backup.is_some() {
+                        skip_until.insert(id.clone(), now + chrono::Duration::minutes(interval as i64));
+                        println!("[AUTO-BACKUP] Skipped {}: nobody played since the last backup", id);
+                        continue;
+                    }
                     if should_backup {
                         to_backup.push((id.clone(), s.directory.clone(), s.backup_retention_count.unwrap_or(5)));
                     }
                 }
             }
             drop(servers);
+            to_backup
+            };
 
             for (id, dir, retention) in to_backup {
                 let backup_dir = dir.join("backups");
@@ -5039,8 +5083,11 @@ async fn main() -> std::io::Result<()> {
                 let backup_name = format!("backup_{}.zip", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
                 let backup_path = backup_dir.join(&backup_name);
 
-                // Create zip backup
-                let result = (|| -> Result<(), String> {
+                // Create zip backup on its own low-priority thread
+                let result = match tokio::task::spawn_blocking(move || {
+                    std::thread::spawn(move || {
+                        lower_this_thread_priority();
+                        (|| -> Result<(), String> {
                     let file = std::fs::File::create(&backup_path).map_err(|e| e.to_string())?;
                     let mut zip = zip::ZipWriter::new(file);
                     let options = zip::write::FileOptions::default()
@@ -5082,9 +5129,19 @@ async fn main() -> std::io::Result<()> {
                     }
                     zip.finish().map_err(|e| e.to_string())?;
                     Ok(())
-                })();
+                        })()
+                    })
+                    .join()
+                    .unwrap_or_else(|_| Err("backup thread panicked".to_string()))
+                })
+                .await
+                {
+                    Ok(r) => r,
+                    Err(e) => Err(e.to_string()),
+                };
 
                 if result.is_ok() {
+                    played_since_backup.insert(id.clone(), false);
                     // Update last_backup
                     let mut servers = auto_backup_state.servers.write().unwrap_or_else(|e| e.into_inner());
                     if let Some(s) = servers.get_mut(&id) {
@@ -5149,6 +5206,7 @@ async fn main() -> std::io::Result<()> {
             )
             .wrap(Cors::permissive())
             .wrap(from_fn(auth_middleware))
+            .wrap(from_fn(activity_middleware))
             .route("/", web::get().to(index))
             .route("/login", web::post().to(login_user))
             .route("/dashboard", web::get().to(|| async {
@@ -5224,6 +5282,7 @@ async fn main() -> std::io::Result<()> {
             .route("/settings/profile/avatar", web::post().to(upload_avatar))
             .route("/avatars/{username}", web::get().to(get_avatar))
             .route("/settings/manager", web::get().to(get_manager_status))
+            .route("/settings/activity", web::get().to(get_activity))
             .route("/settings/manager/config", web::post().to(save_manager_config_handler))
             .route("/settings/manager/check", web::post().to(check_manager_update))
             .route("/settings/manager/update", web::post().to(install_manager_update))
@@ -5237,7 +5296,7 @@ async fn main() -> std::io::Result<()> {
                 HttpResponse::Ok().json(json!({"status": "ok"}))
             }))
     })
-    .bind(("0.0.0.0", port))?
+    .bind((bind_addr.as_str(), port))?
     .run()
     .await
 }
@@ -5328,6 +5387,133 @@ fn deny_unless(req: &HttpRequest, min: &str) -> Option<HttpResponse> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Activity log: who changed what, and when
+// ---------------------------------------------------------------------------
+
+const ACTIVITY_FILE: &str = "./activity.log";
+static ACTIVITY_LOCK: Mutex<()> = Mutex::new(());
+
+/// Requests that change nothing worth recording (checks, previews, keep-alives).
+fn activity_ignored(path: &str) -> bool {
+    path.starts_with("/static")
+        || path.ends_with("/update/check")
+        || path == "/settings/manager/check"
+        || path == "/logout"
+        || path.starts_with("/api/creation-progress")
+}
+
+/// Append one JSON line to activity.log (rotated to activity.log.1 at 1 MB).
+fn record_activity(user: Option<String>, method: &str, path: &str, status: u16, ip: Option<String>) {
+    let _guard = ACTIVITY_LOCK.lock();
+    if std::fs::metadata(ACTIVITY_FILE).map(|m| m.len() > 1_048_576).unwrap_or(false) {
+        let _ = std::fs::rename(ACTIVITY_FILE, format!("{}.1", ACTIVITY_FILE));
+    }
+    let line = json!({
+        "at": chrono::Utc::now().to_rfc3339(),
+        "user": user,
+        "method": method,
+        "path": path,
+        "status": status,
+        "ip": ip,
+    });
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ACTIVITY_FILE) {
+        let _ = writeln!(f, "{}", line);
+    }
+}
+
+/// Records every request that changes something (POST, PUT, PATCH, DELETE):
+/// the signed-in user, the address it came from and whether it worked. Login
+/// attempts are recorded too, without the username or password.
+async fn activity_middleware<B>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<B>, Error>
+where
+    B: actix_web::body::MessageBody + 'static,
+{
+    let method = req.method().as_str().to_string();
+    let changes = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
+    let path = req.path().to_string();
+    if !changes || activity_ignored(&path) {
+        return next.call(req).await;
+    }
+    let user = current_user(req.request()).map(|(u, _)| u);
+    let ip = req.connection_info().realip_remote_addr().map(|s| s.to_string());
+    let res = next.call(req).await?;
+    let status = res.status().as_u16();
+    let _ = web::block(move || record_activity(user, &method, &path, status, ip)).await;
+    Ok(res)
+}
+
+/// GET /settings/activity?limit=N - newest first (admins only).
+async fn get_activity(req: HttpRequest, query: web::Query<HashMap<String, String>>) -> impl Responder {
+    if !is_admin(&req) {
+        return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
+    }
+    let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(100).min(1000);
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let text = format!("{}{}", read(&format!("{}.1", ACTIVITY_FILE)), read(ACTIVITY_FILE));
+    let items: Vec<serde_json::Value> = text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .take(limit)
+        .collect();
+    HttpResponse::Ok().json(json!({ "items": items }))
+}
+
+/// What a non-admin role may do (admins may do everything).
+fn role_allows(role: &str, method: &str, path: &str) -> bool {
+    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    // everyone signed in may manage their own profile and sign out
+    if path == "/logout" || path.starts_with("/settings/profile") {
+        return true;
+    }
+    if method == "GET" || method == "HEAD" {
+        // reading: everything except files, configs, downloads and backups
+        if seg.first() == Some(&"servers") && seg.len() >= 3 {
+            let blocked = ["files", "file", "download", "config", "backups", "backup", "discord", "update"];
+            if blocked.contains(&seg[2]) {
+                return false;
+            }
+        }
+        if seg.first() == Some(&"servers") && seg.get(1) == Some(&"export") {
+            return false;
+        }
+        return true;
+    }
+    // changing something
+    if role == "user" && seg.first() == Some(&"servers") && seg.len() == 3 {
+        return matches!(seg[2], "start" | "stop" | "restart" | "cmd" | "backup");
+    }
+    false
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::role_allows;
+    #[test]
+    fn roles() {
+        assert!(role_allows("viewer", "GET", "/servers"));
+        assert!(role_allows("viewer", "GET", "/servers/testing/logs"));
+        assert!(!role_allows("viewer", "POST", "/servers/testing/start"));
+        assert!(!role_allows("viewer", "GET", "/servers/testing/file/server.properties"));
+        assert!(role_allows("viewer", "POST", "/settings/profile/password"));
+        assert!(role_allows("user", "POST", "/servers/testing/start"));
+        assert!(role_allows("user", "POST", "/servers/testing/cmd"));
+        assert!(role_allows("user", "POST", "/servers/testing/backup"));
+        assert!(!role_allows("user", "POST", "/servers/testing/backup/config"));
+        assert!(!role_allows("user", "POST", "/servers/testing/file/start.sh"));
+        assert!(!role_allows("user", "POST", "/servers/testing/config"));
+        assert!(!role_allows("user", "DELETE", "/servers/testing"));
+        assert!(!role_allows("user", "POST", "/servers"));
+        assert!(!role_allows("user", "POST", "/settings/users"));
+        assert!(!role_allows("user", "GET", "/servers/testing/download/world.zip"));
+    }
+}
+
 async fn auth_middleware<B>(
     req: ServiceRequest,
     next: Next<B>,
@@ -5358,6 +5544,20 @@ where
             None => false,
         }
     };
+    if ok && !public {
+        // Roles: admin can do everything; "user" (operator) can also start,
+        // stop, restart, use the console and make backups; "viewer" only looks.
+        // Files, configs and downloads stay admin-only, since editing a
+        // server's files or start command is the same as running programs on
+        // the machine.
+        let role = current_user(req.request()).map(|(_, r)| r).unwrap_or_default();
+        let method = req.method().as_str().to_string();
+        if role != "admin" && !role_allows(&role, &method, &path) {
+            return Ok(req.into_response(
+                HttpResponse::Forbidden().json(json!({"error": "Your account is not allowed to do this. Ask an admin."})),
+            ));
+        }
+    }
     if ok {
         Ok(next.call(req).await?.map_into_boxed_body())
     } else {
@@ -5725,6 +5925,7 @@ fn manager_github_token() -> Option<String> {
 }
 
 /// A resolved manager release: the version to advertise plus where to fetch it.
+#[derive(Clone)]
 struct ManagerRelease {
     version: String,
     /// Direct download URL (public release assets, or an explicit manifest).
@@ -5735,6 +5936,11 @@ struct ManagerRelease {
     api_url: Option<String>,
     /// Sent as `Authorization: Bearer` when downloading from GitHub.
     token: Option<String>,
+    /// Expected SHA-256 of the download (hex), from the release manifest.
+    sha256: Option<String>,
+    /// Where to read that checksum if it is not known yet (the release's
+    /// manifest.json asset on GitHub).
+    manifest_url: Option<String>,
 }
 
 impl ManagerRelease {
@@ -5793,7 +5999,12 @@ fn fetch_manifest_json(url: &str) -> Result<ManagerRelease, String> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    Ok(ManagerRelease { version, url: dl, api_url: None, token: None })
+    let sha256 = json
+        .get("sha256")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    Ok(ManagerRelease { version, url: dl, api_url: None, token: None, sha256, manifest_url: None })
 }
 
 /// Extract the version and zip asset URL from a GitHub release JSON body.
@@ -5813,12 +6024,12 @@ fn parse_github_release(body: &str) -> Result<(String, Option<u64>, Option<Strin
         .get("assets")
         .and_then(|a| a.as_array())
         .and_then(|assets| {
-            assets.iter().find(|a| {
-                a.get("name")
-                    .and_then(|n| n.as_str())
-                    .map(|n| n.ends_with(".zip"))
-                    .unwrap_or(false)
-            })
+            let name = |a: &serde_json::Value| a.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+            // the panel binary zip, not the full installer zip next to it
+            assets
+                .iter()
+                .find(|a| { let n = name(a); n.starts_with("mc-web-manager-") && n.ends_with(".zip") })
+                .or_else(|| assets.iter().find(|a| { let n = name(a); n.ends_with(".zip") && !n.starts_with("minepanel-installer") }))
         });
     let asset_id = asset.and_then(|a| a.get("id")).and_then(|v| v.as_u64());
     let url = asset
@@ -5826,6 +6037,41 @@ fn parse_github_release(body: &str) -> Result<(String, Option<u64>, Option<Strin
         .and_then(|u| u.as_str())
         .map(|s| s.to_string());
     Ok((version, asset_id, url))
+}
+
+/// The release's manifest.json asset, which carries the download's SHA-256.
+fn github_manifest_url(body: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    json.get("assets")?.as_array()?.iter().find_map(|a| {
+        if a.get("name")?.as_str()? == "manifest.json" {
+            a.get("browser_download_url")?.as_str().map(String::from)
+        } else {
+            None
+        }
+    })
+}
+
+/// SHA-256 of some bytes as lowercase hex.
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// The checksum a download must match: from the manifest the release came
+/// with, or fetched from the release's manifest.json asset.
+fn expected_sha256(release: &ManagerRelease) -> Option<String> {
+    if let Some(h) = &release.sha256 {
+        return Some(h.clone());
+    }
+    let url = release.manifest_url.as_ref()?;
+    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(20));
+    if let Some(t) = &release.token {
+        req = req.set("Authorization", &format!("Bearer {}", t));
+    }
+    let body = req.call().ok()?.into_string().ok()?;
+    let json: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let h = json.get("sha256")?.as_str()?.trim().to_lowercase();
+    if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) { Some(h) } else { None }
 }
 
 /// Ask GitHub for the newest release of MANAGER_REPO and pick its zip asset.
@@ -5859,7 +6105,8 @@ fn fetch_github_release() -> Result<ManagerRelease, String> {
     let (version, asset_id, url) = parse_github_release(&body)?;
     let api_url = asset_id
         .map(|id| format!("https://api.github.com/repos/{}/releases/assets/{}", MANAGER_REPO, id));
-    Ok(ManagerRelease { version, url, api_url, token })
+    let manifest_url = github_manifest_url(&body);
+    Ok(ManagerRelease { version, url, api_url, token, sha256: None, manifest_url })
 }
 
 /// Resolution order: an explicit manifest (env var or `manager_update_url`
@@ -5883,6 +6130,29 @@ struct ManagerConfig {
     /// predate the field, so it defaults to None.
     #[serde(default)]
     auto_start_error: Option<String>,
+    /// Safe updates: an automatic update waits until nobody is playing.
+    #[serde(default = "mgr_default_true")]
+    safe_update: bool,
+    /// Longest an automatic update waits for players to leave before it
+    /// warns in chat and goes ahead anyway. 0 = wait as long as it takes.
+    #[serde(default = "mgr_default_max_wait")]
+    update_max_wait_hours: u64,
+    /// Version of an automatic update that is waiting, and since when.
+    #[serde(default)]
+    update_pending: Option<String>,
+    #[serde(default)]
+    update_pending_since: Option<String>,
+    /// Why it is waiting, e.g. "2 players online on Testing".
+    #[serde(default)]
+    update_wait_reason: Option<String>,
+}
+
+fn mgr_default_true() -> bool {
+    true
+}
+
+fn mgr_default_max_wait() -> u64 {
+    24
 }
 
 impl Default for ManagerConfig {
@@ -5895,6 +6165,11 @@ impl Default for ManagerConfig {
             last_check_at: None,
             last_known_latest: None,
             auto_start_error: None,
+            safe_update: true,
+            update_max_wait_hours: 24,
+            update_pending: None,
+            update_pending_since: None,
+            update_wait_reason: None,
         }
     }
 }
@@ -6025,6 +6300,11 @@ fn manager_status_json() -> serde_json::Value {
         "token_configured": manager_github_token().is_some(),
         "auto_start_error": cfg.auto_start_error,
         "service_user": current_os_user(),
+        "safe_update": cfg.safe_update,
+        "update_max_wait_hours": cfg.update_max_wait_hours,
+        "update_pending": cfg.update_pending,
+        "update_pending_since": cfg.update_pending_since,
+        "update_wait_reason": cfg.update_wait_reason,
     });
     match fetch_manager_manifest() {
         Ok(rel) => {
@@ -6093,6 +6373,17 @@ async fn save_manager_config_handler(req: HttpRequest, body: web::Json<serde_jso
     }
     if let Some(v) = body.get("auto_install").and_then(|v| v.as_bool()) {
         cfg.auto_install = v;
+        if !v {
+            cfg.update_pending = None;
+            cfg.update_pending_since = None;
+            cfg.update_wait_reason = None;
+        }
+    }
+    if let Some(v) = body.get("safe_update").and_then(|v| v.as_bool()) {
+        cfg.safe_update = v;
+    }
+    if let Some(v) = body.get("update_max_wait_hours").and_then(|v| v.as_u64()) {
+        cfg.update_max_wait_hours = v.min(168);
     }
     if let Some(v) = body.get("update_check_interval_minutes") {
         cfg.update_check_interval_minutes = if v.is_null() {
@@ -6151,6 +6442,8 @@ fn prune_update_leftovers(dir: &std::path::Path, keep: usize) {
 
 /// Download the release zip, verify it contains a plausible binary, back up the
 /// running executable, swap it in, then restart the systemd service.
+/// Download, verify and swap in a new panel binary. Does NOT restart: the
+/// caller stops the Minecraft servers cleanly first (see apply_manager_update).
 fn download_and_install_manager(release: &ManagerRelease) -> Result<String, String> {
     use std::io::Read;
 
@@ -6184,6 +6477,28 @@ fn download_and_install_manager(release: &ManagerRelease) -> Result<String, Stri
         .map_err(|e| format!("Download failed: {}", e))?;
     if buf.len() < 10_000 {
         return Err("Downloaded file is too small to be a release archive".to_string());
+    }
+    // Checksum: every release since 0.0.93 publishes the SHA-256 of the panel
+    // zip in its manifest. A download that does not match (broken, cut off or
+    // tampered with) is never installed, and neither is a release without one
+    // unless MC_MANAGER_ALLOW_UNVERIFIED=1 is set.
+    let got = sha256_hex(&buf);
+    match expected_sha256(release) {
+        Some(want) if want == got => {}
+        Some(want) => {
+            return Err(format!(
+                "Checksum mismatch - the download is not the published file (expected {}, got {}). Nothing was installed.",
+                &want[..12.min(want.len())],
+                &got[..12]
+            ))
+        }
+        None => {
+            if std::env::var("MC_MANAGER_ALLOW_UNVERIFIED").map(|v| v == "1").unwrap_or(false) {
+                eprintln!("[manager] installing {} without a checksum (MC_MANAGER_ALLOW_UNVERIFIED=1)", version);
+            } else {
+                return Err("This release has no published checksum, so it can't be verified. Nothing was installed.".to_string());
+            }
+        }
     }
     std::fs::write(&zip_path, &buf).map_err(|e| format!("Cannot save download: {}", e))?;
 
@@ -6256,18 +6571,268 @@ fn download_and_install_manager(release: &ManagerRelease) -> Result<String, Stri
     let _ = std::fs::remove_file(&zip_path);
     prune_update_leftovers(dir, 2);
 
-    // 5. restart the service
-    let (restarted, _) = systemctl_cmd(&["restart", "mc-web-manager"]);
-
     Ok(format!(
-        "Installed manager {} (previous binary backed up to {}). Restart {}.",
+        "Installed manager {} (previous binary backed up to {})",
         version,
-        backup.display(),
+        backup.display()
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Safe updates: wait for empty servers, stop them cleanly, start them again
+// ---------------------------------------------------------------------------
+
+/// Servers started again by the next panel start (written right before an
+/// update restarts the panel).
+const RESUME_SERVERS_PATH: &str = "./updates/resume-servers.json";
+
+/// The release an automatic update is waiting to install (kept in memory so a
+/// waiting update does not ask GitHub every minute).
+static PENDING_RELEASE: Mutex<Option<ManagerRelease>> = Mutex::new(None);
+
+/// Running (or starting) servers: (id, name, online players).
+fn running_servers_with_players(state: &web::Data<AppState>) -> Vec<(String, String, i64)> {
+    let servers = state.servers.read().unwrap_or_else(|e| e.into_inner());
+    servers
+        .values()
+        .filter(|s| matches!(s.status, ServerStatus::Running | ServerStatus::Starting))
+        .map(|s| (s.id.clone(), s.name.clone(), count_online_players(&s.directory.to_string_lossy())))
+        .collect()
+}
+
+/// Write one line to a server's console. Returns false if it is not running.
+async fn console_line(state: &web::Data<AppState>, server_id: &str, line: &str) -> bool {
+    let stdin_handle = {
+        let mut servers = state.servers.write().unwrap_or_else(|e| e.into_inner());
+        servers
+            .get_mut(server_id)
+            .and_then(|c| c.child.as_mut())
+            .and_then(|child| child.stdin.take())
+    };
+    let Some(mut stdin) = stdin_handle else { return false };
+    use tokio::io::AsyncWriteExt;
+    let ok = stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok();
+    let _ = stdin.flush().await;
+    let mut servers = state.servers.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = servers.get_mut(server_id).and_then(|c| c.child.as_mut()) {
+        child.stdin = Some(stdin);
+    }
+    ok
+}
+
+/// Chat message to every running server.
+async fn say_all(state: &web::Data<AppState>, msg: &str) {
+    let ids: Vec<String> = running_servers_with_players(state).into_iter().map(|(id, _, _)| id).collect();
+    let clean: String = msg.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+    for id in ids {
+        let _ = console_line(state, &id, &format!("say {}", clean)).await;
+    }
+}
+
+/// Stop the given servers with their normal stop command (so worlds are
+/// saved) and wait until they have exited.
+async fn stop_servers_and_wait(state: &web::Data<AppState>, ids: &[String]) {
+    let mut wait_secs: u64 = 30;
+    for id in ids {
+        let t = {
+            let servers = state.servers.read().unwrap_or_else(|e| e.into_inner());
+            servers.get(id).map(|s| s.shutdown_timeout).unwrap_or(0)
+        };
+        wait_secs = wait_secs.max(if t > 0 { t as u64 } else { 10 } + 20);
+        let _ = stop_server(state.clone(), web::Path::from(id.clone())).await;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs.min(300));
+    while std::time::Instant::now() < deadline {
+        let still: usize = {
+            let servers = state.servers.read().unwrap_or_else(|e| e.into_inner());
+            ids.iter()
+                .filter(|id| {
+                    servers
+                        .get(*id)
+                        .map(|s| s.pid.map(is_process_running).unwrap_or(false))
+                        .unwrap_or(false)
+                })
+                .count()
+        };
+        if still == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    eprintln!("[manager] some servers were still stopping when the update went ahead");
+}
+
+/// Install a panel update safely: download and swap the binary first (if that
+/// fails nothing is stopped), remember which servers were running, stop them
+/// cleanly, then restart the panel. The new panel starts them again.
+async fn apply_manager_update(state: &web::Data<AppState>, release: ManagerRelease) -> Result<String, String> {
+    let rel = release.clone();
+    let msg = web::block(move || download_and_install_manager(&rel))
+        .await
+        .map_err(|_| "Update task failed".to_string())??;
+
+    let running: Vec<String> = running_servers_with_players(state).into_iter().map(|(id, _, _)| id).collect();
+    let resume = json!({
+        "ids": running,
+        "version": release.version,
+        "at": chrono::Utc::now().timestamp(),
+    });
+    let _ = std::fs::create_dir_all("./updates");
+    let _ = std::fs::write(RESUME_SERVERS_PATH, resume.to_string());
+
+    if !running.is_empty() {
+        say_all(state, &format!("[Minepanel] Restarting for a panel update ({}). Back in about a minute.", release.version)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        stop_servers_and_wait(state, &running).await;
+    }
+
+    let mut cfg = load_manager_config();
+    cfg.update_pending = None;
+    cfg.update_pending_since = None;
+    cfg.update_wait_reason = None;
+    save_manager_config(&cfg);
+    if let Ok(mut p) = PENDING_RELEASE.lock() {
+        *p = None;
+    }
+
+    // Logged before the call: a successful restart stops this process
+    // before systemctl returns, so the result below is usually never seen.
+    eprintln!("[manager] {} - restarting the panel now; {} server(s) will start again", msg, running.len());
+    let (restarted, _) = web::block(|| systemctl_cmd(&["restart", "mc-web-manager"]))
+        .await
+        .unwrap_or((false, String::new()));
+    Ok(format!(
+        "{}. {} server(s) will start again after the restart. Restart {}.",
+        msg,
+        running.len(),
         if restarted { "initiated" } else { "not initiated - run: sudo systemctl restart mc-web-manager" }
     ))
 }
 
-async fn install_manager_update(req: HttpRequest) -> impl Responder {
+/// Servers to start again after an update restart (read once, then removed).
+/// Ignored if it is more than 2 hours old.
+fn take_resume_servers() -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(RESUME_SERVERS_PATH) else { return Vec::new() };
+    let _ = std::fs::remove_file(RESUME_SERVERS_PATH);
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return Vec::new() };
+    let at = v.get("at").and_then(|x| x.as_i64()).unwrap_or(0);
+    if chrono::Utc::now().timestamp() - at > 2 * 3600 {
+        return Vec::new();
+    }
+    v.get("ids")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+/// One tick of the automatic-update logic (every minute).
+async fn auto_update_tick(state: &web::Data<AppState>) {
+    let cfg = load_manager_config();
+
+    // 1. periodic check, as before
+    if cfg.auto_check {
+        if let Some(interval) = cfg.update_check_interval_minutes.filter(|m| *m > 0) {
+            let due = minutes_since_last_check(&cfg).map(|m| m >= interval as i64).unwrap_or(true);
+            if due {
+                if let Ok(Ok(rel)) = web::block(fetch_manager_manifest).await {
+                    let newer = is_newer(&rel.version, MANAGER_VERSION);
+                    let mut updated = load_manager_config();
+                    updated.last_check_at = Some(chrono::Utc::now().to_rfc3339());
+                    updated.last_known_latest = Some(rel.version.clone());
+                    if newer && updated.auto_install && rel.download_target().is_some() {
+                        if updated.update_pending.as_deref() != Some(rel.version.as_str()) {
+                            updated.update_pending = Some(rel.version.clone());
+                            updated.update_pending_since = Some(chrono::Utc::now().to_rfc3339());
+                            updated.update_wait_reason = None;
+                        }
+                        if let Ok(mut p) = PENDING_RELEASE.lock() {
+                            *p = Some(rel.clone());
+                        }
+                    }
+                    save_manager_config(&updated);
+                }
+            }
+        }
+    }
+
+    // 2. a waiting update
+    let mut cfg = load_manager_config();
+    let Some(pending_ver) = cfg.update_pending.clone() else { return };
+    if !cfg.auto_install || !is_newer(&pending_ver, MANAGER_VERSION) {
+        cfg.update_pending = None;
+        cfg.update_pending_since = None;
+        cfg.update_wait_reason = None;
+        save_manager_config(&cfg);
+        return;
+    }
+    let cached = PENDING_RELEASE.lock().ok().and_then(|p| p.clone());
+    let release = match cached {
+        Some(r) => r,
+        None => match web::block(fetch_manager_manifest).await {
+            // after a panel restart the waiting release is fetched once again
+            Ok(Ok(r)) if r.download_target().is_some() => {
+                if let Ok(mut p) = PENDING_RELEASE.lock() {
+                    *p = Some(r.clone());
+                }
+                r
+            }
+            _ => return,
+        },
+    };
+
+    let running = running_servers_with_players(state);
+    let playing: Vec<&(String, String, i64)> = running.iter().filter(|(_, _, n)| *n > 0).collect();
+    let players: i64 = playing.iter().map(|(_, _, n)| *n).sum();
+    let since = cfg
+        .update_pending_since
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
+        .unwrap_or_else(chrono::Utc::now);
+    let waited_h = (chrono::Utc::now() - since).num_minutes() as f64 / 60.0;
+
+    if cfg.safe_update && players > 0 {
+        let forced = cfg.update_max_wait_hours > 0 && waited_h >= cfg.update_max_wait_hours as f64;
+        if !forced {
+            let names: Vec<String> = playing.iter().map(|(_, n, _)| n.clone()).collect();
+            let reason = format!(
+                "{} player{} online on {}",
+                players,
+                if players == 1 { "" } else { "s" },
+                names.join(", ")
+            );
+            if cfg.update_wait_reason.is_none() {
+                say_all(state, "[Minepanel] A panel update is ready. The server will restart briefly once everyone has left.").await;
+            }
+            if cfg.update_wait_reason.as_deref() != Some(reason.as_str()) {
+                cfg.update_wait_reason = Some(reason);
+                save_manager_config(&cfg);
+            }
+            return;
+        }
+        // waited long enough: warn, count down, then go ahead
+        cfg.update_wait_reason = Some("Restarting after a 5-minute warning".to_string());
+        save_manager_config(&cfg);
+        say_all(state, "[Minepanel] The server restarts for a panel update in 5 minutes.").await;
+        tokio::time::sleep(std::time::Duration::from_secs(240)).await;
+        say_all(state, "[Minepanel] The server restarts for a panel update in 1 minute.").await;
+        tokio::time::sleep(std::time::Duration::from_secs(50)).await;
+        say_all(state, "[Minepanel] Restarting in 10 seconds...").await;
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    }
+
+    match apply_manager_update(state, release).await {
+        Ok(m) => eprintln!("[manager] auto-update: {}", m),
+        Err(e) => {
+            eprintln!("[manager] auto-update FAILED: {}", e);
+            let mut c = load_manager_config();
+            c.update_wait_reason = Some(format!("Last attempt failed: {}", e));
+            save_manager_config(&c);
+        }
+    }
+}
+
+async fn install_manager_update(data: web::Data<AppState>, req: HttpRequest) -> impl Responder {
     if !is_admin(&req) {
         return HttpResponse::Forbidden().json(json!({"error": "Admin only"}));
     }
@@ -6283,10 +6848,9 @@ async fn install_manager_update(req: HttpRequest) -> impl Responder {
         return HttpResponse::BadRequest()
             .json(json!({"error": format!("{} is not newer than {}", release.version, MANAGER_VERSION)}));
     }
-    match web::block(move || download_and_install_manager(&release)).await {
-        Ok(Ok(msg)) => HttpResponse::Ok().json(json!({"success": true, "message": msg})),
-        Ok(Err(e)) => HttpResponse::BadRequest().json(json!({"error": e})),
-        Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Update task failed"})),
+    match apply_manager_update(&data, release).await {
+        Ok(msg) => HttpResponse::Ok().json(json!({"success": true, "message": msg})),
+        Err(e) => HttpResponse::BadRequest().json(json!({"error": e})),
     }
 }
 
@@ -8790,6 +9354,8 @@ mod tests {
             url: Some("https://github.com/x/y/releases/download/v0.0.82/a.zip".to_string()),
             api_url: Some("https://api.github.com/repos/x/y/releases/assets/1".to_string()),
             token: Some("tok".to_string()),
+            sha256: None,
+            manifest_url: None,
         };
         let (url, raw) = rel.download_target().expect("should have a target");
         assert!(url.contains("/releases/assets/1"));
@@ -8800,6 +9366,22 @@ mod tests {
         let (url, raw) = rel.download_target().expect("should have a target");
         assert!(url.contains("releases/download"));
         assert!(!raw);
+    }
+
+    #[test]
+    fn release_checksum_and_assets() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let body = r#"{"tag_name": "v0.0.93", "assets": [
+            {"id": 1, "name": "minepanel-installer-0.0.93.zip", "browser_download_url": "https://x/i.zip"},
+            {"name": "manifest.json", "browser_download_url": "https://x/manifest.json"},
+            {"id": 2, "name": "mc-web-manager-0.0.93-linux-amd64.zip", "browser_download_url": "https://x/p.zip"}]}"#;
+        let (_, id, url) = parse_github_release(body).unwrap();
+        assert_eq!(id, Some(2), "must pick the panel zip, not the installer");
+        assert_eq!(url.as_deref(), Some("https://x/p.zip"));
+        assert_eq!(github_manifest_url(body).as_deref(), Some("https://x/manifest.json"));
     }
 
     #[test]

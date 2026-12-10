@@ -1,5 +1,7 @@
 /* mc-web-manager UI add-on: server page header.
- * - "⋯" menu next to Start/Stop with Restart, Back up now and Delete server…
+ * - "⋯" menu next to Start/Stop with Restart, Back up now, Server options… and Delete server…
+ * - Server options: stop when nobody plays, recommended Java flags, memory limit;
+ *   a warning above the cards when the memory limit is risky for this machine
  *   (the separate Restart and Delete buttons are hidden)
  * - Short subtitle: modpack name + loader and Minecraft version
  * - While stopped: cards for Last online, Address (copy), Memory, Players (max)
@@ -36,7 +38,17 @@
     '#msmStopNote{display:none;align-items:center;gap:.45rem;font-size:.78rem;color:var(--text-muted);margin-left:auto}',
     '.msm-stopped-cards #msmStopNote{display:inline-flex}',
     '.terminal-input:disabled{opacity:.55;cursor:not-allowed}',
-    '.msm-stopped-cards .send-btn{opacity:.45;pointer-events:none}'
+    '.msm-stopped-cards .send-btn{opacity:.45;pointer-events:none}',
+    '#msmMemWarn{display:none;gap:.55rem;align-items:flex-start;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.07);color:#fbbf24;border-radius:8px;padding:.65rem .8rem;font-size:.85rem;margin:.75rem 0}',
+    '#msmOptBg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px}',
+    '#msmOpt{background:var(--bg-card,#1e1e1e);border:1px solid var(--border);border-radius:12px;width:100%;max-width:460px;padding:1.25rem 1.4rem;font-size:.9rem;box-shadow:0 12px 40px rgba(0,0,0,.5)}',
+    '#msmOpt h3{margin:0 0 1rem;font-size:1.1rem}',
+    '#msmOpt .row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;border-top:1px solid #2c2c2c}',
+    '#msmOpt .sub{display:block;font-size:.76rem;color:var(--text-muted);margin-top:.2rem}',
+    '#msmOpt select{background:var(--bg-dark,#121212);border:1px solid var(--border);border-radius:6px;color:var(--text);font:inherit;padding:.4rem .55rem}',
+    '#msmOpt .btns{display:flex;justify-content:flex-end;gap:.5rem;margin-top:1rem}',
+    '#msmOpt .err{color:var(--accent-red);font-size:.8rem;min-height:1em;margin-top:.5rem}',
+    '#msmOpt .warnline{color:#fbbf24}'
   ].join('\n');
   document.head.appendChild(css);
 
@@ -60,6 +72,7 @@
     if (typeof window.createBackup === 'function') window.createBackup();
     if (window.msmToast) window.msmToast('Backing up… see the Backup tab');
   });
+  var optItem = item('Server options…', openOptions);
   menu.appendChild(document.createElement('hr'));
   item('Delete server…', function () { if (typeof window.deleteServer === 'function') window.deleteServer(); }, 'r');
   actions.insertBefore(more, $('heroDeleteBtn') || null);
@@ -72,7 +85,7 @@
   document.addEventListener('click', function () { menu.classList.remove('open'); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') menu.classList.remove('open'); });
   var isAdmin = function () { try { return localStorage.getItem('permission') === 'admin'; } catch (e) { return false; } };
-  if (!isAdmin()) { menu.lastChild.remove(); menu.lastChild.remove(); }
+  if (!isAdmin()) { menu.lastChild.remove(); menu.lastChild.remove(); optItem.remove(); }
 
   // ---- subtitle
   var sub0 = $('serverSubtitle');
@@ -141,6 +154,8 @@
       var bits = [packName(s.version)];
       if (ov.loader) bits.push(ov.loader + (ov.mc_version ? ' ' + ov.mc_version : ''));
       else if (ov.mc_version) bits.push('Minecraft ' + ov.mc_version);
+      var o = await loadOpts();
+      if (o && o.idle_minutes) bits.push('stops after ' + (o.idle_minutes >= 60 ? (o.idle_minutes / 60) + ' h' : o.idle_minutes + ' min') + ' with nobody online');
       sub.textContent = bits.filter(Boolean).join(' · ') || (s.description || '');
       restartItem.style.display = running ? '' : 'none';
       page.classList.toggle('msm-running', running);
@@ -162,6 +177,72 @@
       vPl.textContent = ov.max_players ? ov.max_players + ' max' : '—';
       vBk.textContent = ov.last_backup ? ago(ov.last_backup) : 'None yet';
     } catch (e) { console.error('server-page add-on:', e); }
+  }
+
+  // ---- server options (admins): stop when empty, Java flags, memory warning
+  var opts = null, optsT = 0;
+  function api(path, body) {
+    return fetch('/__msm/api/' + path, { method: body ? 'POST' : 'GET',
+      headers: Object.assign({ Authorization: 'Bearer ' + tok() }, body ? { 'Content-Type': 'application/json' } : {}),
+      body: body ? JSON.stringify(body) : undefined }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status); return d; });
+      });
+  }
+  function memRisk(o) {
+    if (!o || !o.memory_gb || !o.mem_total_gb) return '';
+    var t = o.mem_total_gb, m = o.memory_gb, other = o.other_running_gb || 0;
+    if (m > t - 1.5) return 'This server may use up to ' + m + ' GB, and this machine has ' + t + ' GB in total. If it really grows that far, Linux has to stop a program to free memory. About ' + Math.max(2, Math.floor(t - 3)) + ' GB is a safer limit (Config tab).';
+    if (m + other > t - 1) return 'Together with the other running servers (' + other + ' GB) this server may use more memory than this machine has (' + t + ' GB). Lower a limit or stop a server.';
+    return '';
+  }
+  var memWarn = document.createElement('div'); memWarn.id = 'msmMemWarn';
+  grid.parentNode.insertBefore(memWarn, grid);
+  async function loadOpts(force) {
+    if (!isAdmin()) return null;
+    if (!force && opts && Date.now() - optsT < 60000) return opts;
+    try { opts = await api('server-options/' + encodeURIComponent(serverId)); optsT = Date.now(); } catch (e) { return opts; }
+    var w = memRisk(opts);
+    memWarn.textContent = w; memWarn.style.display = w ? 'flex' : 'none';
+    return opts;
+  }
+  async function openOptions() {
+    var o = await loadOpts(true) || {};
+    var bg = document.createElement('div'); bg.id = 'msmOptBg';
+    var jv = o.jvm || {};
+    var mins = [[0, 'Off'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours']];
+    bg.innerHTML = '<div id="msmOpt" role="dialog" aria-modal="true" aria-labelledby="msmOptT"><h3 id="msmOptT">Server options</h3>' +
+      '<div class="row"><span>Stop when nobody is playing<span class="sub">Frees the server\'s memory after this long with nobody online</span></span><select id="msmIdle" aria-label="Stop when nobody is playing">' +
+        mins.map(function (x) { return '<option value="' + x[0] + '">' + x[1] + '</option>'; }).join('') + '</select></div>' +
+      '<label class="row"><span>Recommended Java settings<span class="sub" id="msmJvSub">Tuned memory settings (Aikar\'s flags) for smoother play. Takes effect at the next start.</span></span><span class="switch"><input type="checkbox" id="msmJv"><span class="slider"></span></span></label>' +
+      '<div class="row"><span>Memory limit<span class="sub" id="msmMemSub"></span></span><span id="msmMemV"></span></div>' +
+      '<div class="err" id="msmOptErr"></div>' +
+      '<div class="btns"><button type="button" class="btn" id="msmOptCancel">Cancel</button><button type="button" class="btn btn-primary" id="msmOptSave">Save</button></div></div>';
+    document.body.appendChild(bg);
+    var close = function () { bg.remove(); document.removeEventListener('keydown', esc); };
+    var esc = function (e) { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', esc);
+    bg.addEventListener('click', function (e) { if (e.target === bg) close(); });
+    $('msmIdle').value = String(o.idle_minutes || 0);
+    var jvBox = $('msmJv'); jvBox.checked = !!jv.enabled;
+    if (!jv.supported) { jvBox.disabled = true; $('msmJvSub').textContent = "Not available for this server: it isn't started through variables.txt."; }
+    else if (jv.conflict) { jvBox.disabled = true; $('msmJvSub').textContent = 'This server already uses another garbage collector (' + jv.conflict + ').'; }
+    $('msmMemV').textContent = o.memory_gb ? o.memory_gb + ' GB' : '—';
+    var risk = memRisk(o);
+    $('msmMemSub').textContent = risk || (o.mem_total_gb ? 'This machine has ' + o.mem_total_gb + ' GB. Change it in the Config tab.' : 'Change it in the Config tab.');
+    if (risk) $('msmMemSub').className = 'sub warnline';
+    $('msmOptCancel').onclick = close;
+    $('msmOptSave').onclick = async function () {
+      var b = this; b.disabled = true; $('msmOptErr').textContent = '';
+      var body = { idle_minutes: +$('msmIdle').value };
+      if (!jvBox.disabled) body.jvm_flags = jvBox.checked;
+      try {
+        opts = await api('server-options/' + encodeURIComponent(serverId), body); optsT = Date.now();
+        close();
+        if (window.msmToast) window.msmToast(body.jvm_flags !== undefined && body.jvm_flags !== !!jv.enabled ? 'Saved · Java settings apply at the next start' : 'Saved');
+        refresh();
+      } catch (e) { $('msmOptErr').textContent = "Couldn't save: " + e.message; b.disabled = false; }
+    };
+    $('msmIdle').focus();
   }
 
   // follow the panel's own 5-second refresh

@@ -1,0 +1,14 @@
+[Unit]
+Description=Minepanel: refresh the country allow-list for the web panel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/minepanel-geo-update
+ProtectSystem=strict
+ReadWritePaths=/etc/nginx /run /var/log/nginx
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes

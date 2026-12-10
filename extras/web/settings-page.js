@@ -1,7 +1,7 @@
 /* mc-web-manager UI add-on: cleaner Settings → Servers pane.
  * Panel card: version + "Up to date · checked X ago" + Check now, plain toggles,
- * update checks as a drop-down, and a warning that a panel update restarts it
- * (which stops running Minecraft servers). CurseForge card: masked key status,
+ * update checks as a drop-down, safe updates (wait for empty servers, longest
+ * wait, waiting status) on panels that support them. CurseForge card: masked key status,
  * Test key (msm-updater /__msm/api/cf-test), replace key. Text only, never HTML.
  */
 (function () {
@@ -32,7 +32,12 @@
     '#msmSet .warn{display:flex;gap:.5rem;align-items:flex-start;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.07);color:#fbbf24;border-radius:8px;padding:.6rem .75rem;font-size:.8rem;margin-top:.4rem;line-height:1.45}',
     '#msmSet .warn svg{flex-shrink:0;margin-top:.1rem}',
     '#msmSet .saved{font-size:.75rem;min-height:1em;margin-top:.5rem}',
-    '#msmSet .cm-sub.off{opacity:.45;pointer-events:none}'
+    '#msmSet .cm-sub.off,#msmSet .st-safe.off{opacity:.45;pointer-events:none}',
+    '#acList .ac{display:flex;gap:.75rem;align-items:baseline;padding:.45rem 0;border-top:1px solid #2c2c2c;font-size:.82rem}',
+    '#acList .ac .t{color:var(--text-muted);white-space:nowrap;min-width:5.5rem}',
+    '#acList .ac .w{flex:1;min-width:0;overflow-wrap:anywhere}',
+    '#acList .ac .u{color:var(--text-muted);font-size:.75rem;white-space:nowrap}',
+    '#acList .ac .f{color:var(--accent-red);font-size:.75rem;margin-left:.35rem}'
   ].join('\n');
   document.head.appendChild(css);
 
@@ -56,19 +61,23 @@
       '<div class="ln"><span>Check for panel updates</span><select id="stEvery" aria-label="How often to check for panel updates">' +
         '<option value="0">Off</option><option value="60">Every hour</option><option value="360">Every 6 hours</option><option value="1440">Every day</option><option value="10080">Every week</option></select></div>' +
       '<label class="ln switch-row"><span>Install panel updates by itself<span class="sub">Restarts the panel when an update arrives</span></span>' + sw('stAuto') + '</label>' +
-      '<div class="warn">' + ic('warn', 16) + '<span>Updating restarts the panel, which also stops running Minecraft servers. Update when nobody is playing, then start them again.</span></div>' +
+      '<label class="ln switch-row st-safe"><span>Wait until nobody is playing<span class="sub">Tells players in chat, waits for everyone to leave, then updates</span></span>' + sw('stSafe') + '</label>' +
+      '<div class="ln st-safe st-wait"><span>Longest wait<span class="sub">After this, players get a 5-minute warning and it updates anyway</span></span><select id="stWait" aria-label="Longest time an update waits for players to leave">' +
+        '<option value="0">As long as it takes</option><option value="6">6 hours</option><option value="12">12 hours</option><option value="24">1 day</option><option value="48">2 days</option></select></div>' +
+      '<div class="warn" id="stPending" style="display:none">' + ic('warn', 16) + '<span id="stPendingText"></span></div>' +
+      '<div class="mut" id="stNote" style="margin-top:.6rem">Updating restarts the panel. Running Minecraft servers are stopped cleanly first (worlds are saved) and started again automatically.</div>' +
       '<div class="saved mut" id="stSaved"></div>' +
     '</div>' +
     '<div class="card" id="cmCard"><h3>Memory cache</h3>' +
       '<div class="row"><span><span class="ver" id="cmNow">…</span> <span class="mut" id="cmTot"></span></span>' +
       '<button class="ib" id="cmFree" type="button" style="margin-left:auto">' + ic('refresh') + 'Free now</button></div>' +
-      '<div class="mut" style="margin-top:.35rem">Linux keeps recently used files in memory to make them faster to open, and gives that memory back as soon as a program needs it. Proxmox still counts it as used. Freeing it only touches the panel\'s own files: servers, backups, the panel program and its update downloads.</div>' +
+      '<div class="mut" style="margin-top:.35rem">Linux keeps recently used files in memory to make them faster to open, and gives that memory back as soon as a program needs it. Proxmox still counts it as used. Freeing only touches files that are written once and rarely read again: backups, logs, crash reports and panel update downloads. Mods, libraries, configs and worlds always stay cached, because servers need them to start and run quickly.</div>' +
       '<label class="ln switch-row"><span>Free cached server files automatically</span>' + sw('cmOn') + '</label>' +
       '<div class="ln cm-sub"><span>How often</span><select id="cmEvery" aria-label="How often to free cached server files">' +
         '<option value="0">Only when a server stops</option><option value="1">Every hour</option><option value="3">Every 3 hours</option><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="24">Every day</option></select></div>' +
       '<label class="ln switch-row cm-sub"><span>After updates, backups and new installs<span class="sub">Panel updates, modpack updates, every new backup, and a newly installed server once it\'s done</span></span>' + sw('cmEvt') + '</label>' +
-      '<label class="ln switch-row cm-sub"><span>Right after a server stops<span class="sub">Frees that server\'s files once it has shut down</span></span>' + sw('cmStop') + '</label>' +
-      '<label class="ln switch-row cm-sub"><span>Include running servers<span class="sub">Otherwise only their backups are freed. Running servers read their files again afterwards, which can cause a short lag.</span></span>' + sw('cmRun') + '</label>' +
+      '<label class="ln switch-row cm-sub"><span>Right after a server stops<span class="sub">Frees that server\'s backups and logs once it has shut down</span></span>' + sw('cmStop') + '</label>' +
+      '<label class="ln switch-row cm-sub" style="display:none"><span>Include running servers<span class="sub">Otherwise only their backups are freed. Running servers read their files again afterwards, which can cause a short lag.</span></span>' + sw('cmRun') + '</label>' +
       '<div class="saved mut" id="cmMsg"></div>' +
     '</div>' +
     '<div class="card"><h3>CurseForge API key</h3>' +
@@ -78,6 +87,12 @@
       '<div class="mut" style="margin-top:.45rem">Get a free key at <a href="https://console.curseforge.com/" target="_blank" rel="noopener noreferrer" style="color:inherit">console.curseforge.com</a></div>' +
       '<div class="saved mut" id="stKeyMsg"></div>' +
     '</div>';
+  // Activity card (panel 0.0.93+, admins): who changed what, and when
+  var act = document.createElement('div');
+  act.className = 'card'; act.id = 'acCard'; act.style.display = 'none';
+  act.innerHTML = '<div class="row"><h3 style="margin:0">Activity</h3><button class="ib" id="acMore" type="button" style="margin-left:auto">Show more</button></div>' +
+    '<div class="mut" style="margin:.35rem 0 .6rem">Changes made through the panel, newest first: who did it, when and from which address.</div><div id="acList"></div>';
+  ui.appendChild(act);
   oldWrap.style.display = 'none';
   pane.insertBefore(ui, oldWrap);
 
@@ -113,6 +128,25 @@
     Array.prototype.forEach.call(sel.options, function (o) { var x = Math.abs(+o.value - mins); if (x < diff) { diff = x; best = o.value; } });
     sel.value = best;
     $('stAuto').checked = !!d.auto_install;
+    $('stSafe').checked = d.safe_update !== false;
+    $('stWait').value = String(d.update_max_wait_hours != null ? d.update_max_wait_hours : 24);
+    if (!$('stWait').value) $('stWait').value = '24';
+    // Panels before safe updates (0.0.92 and older) don't send these fields:
+    // hide the switches and keep the old warning, since it is still true there.
+    var hasSafe = d.safe_update !== undefined;
+    Array.prototype.forEach.call(ui.querySelectorAll('.st-safe'), function (el) { el.style.display = hasSafe ? '' : 'none'; });
+    $('stNote').textContent = hasSafe
+      ? 'Updating restarts the panel. Running Minecraft servers are stopped cleanly first (worlds are saved) and started again automatically.'
+      : 'Updating restarts the panel, which also stops running Minecraft servers. Update when nobody is playing, then start them again.';
+    $('stNote').className = hasSafe ? 'mut' : 'upd';
+    syncSafe();
+    var pend = $('stPending');
+    if (d.update_pending && d.auto_install) {
+      pend.style.display = '';
+      $('stPendingText').textContent = 'Update ' + d.update_pending + ' is waiting' +
+        (d.update_wait_reason ? ': ' + d.update_wait_reason : '') +
+        (d.update_pending_since ? ' (ready since ' + ago(d.update_pending_since) + ')' : '');
+    } else pend.style.display = 'none';
     loading = false;
   }
   async function load() {
@@ -132,6 +166,11 @@
     } catch (e) {}
   }
 
+  function syncSafe() {
+    var on = $('stAuto').checked;
+    Array.prototype.forEach.call(ui.querySelectorAll('.st-safe'), function (el) { el.classList.toggle('off', !on); });
+    ui.querySelector('.st-wait').classList.toggle('off', !on || !$('stSafe').checked);
+  }
   var saveT = null;
   function save() {
     if (loading) return;
@@ -141,7 +180,7 @@
     saveT = setTimeout(async function () {
       try {
         var r = await apiFetch('/settings/manager/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ auto_start: $('stBoot').checked, auto_check: mins > 0, auto_install: $('stAuto').checked, update_check_interval_minutes: mins }) });
+          body: JSON.stringify({ auto_start: $('stBoot').checked, auto_check: mins > 0, auto_install: $('stAuto').checked, update_check_interval_minutes: mins, safe_update: $('stSafe').checked, update_max_wait_hours: +$('stWait').value }) });
         var d = {}; try { d = await r.json(); } catch (e) {}
         if (r.ok && d.success !== false) { msg.className = 'saved ok'; msg.textContent = 'Saved'; }
         else { msg.className = 'saved bad'; msg.textContent = d.auto_start_error ? 'Start on boot was not applied: ' + d.auto_start_error : "Couldn't save: " + (d.error || 'HTTP ' + r.status); }
@@ -151,11 +190,14 @@
   }
   $('stBoot').addEventListener('change', save);
   $('stEvery').addEventListener('change', save);
+  $('stSafe').addEventListener('change', function () { syncSafe(); save(); });
+  $('stWait').addEventListener('change', save);
   $('stAuto').addEventListener('change', async function () {
     if (this.checked) {
-      var ok = await window.msmConfirm({ title: 'Install panel updates by itself?', message: 'The panel restarts by itself when an update arrives, which also stops running Minecraft servers.', confirmText: 'Turn on', danger: true });
-      if (!ok) { this.checked = false; return; }
+      var ok = await window.msmConfirm({ title: 'Install panel updates by itself?', message: 'The panel restarts by itself when an update arrives. Running Minecraft servers are stopped cleanly and started again afterwards.', confirmText: 'Turn on', danger: true });
+      if (!ok) { this.checked = false; syncSafe(); return; }
     }
+    syncSafe();
     save();
   });
   $('stCheck').addEventListener('click', async function () {
@@ -168,7 +210,7 @@
     b.disabled = false;
   });
   $('stUpdate').addEventListener('click', async function () {
-    var ok = await window.msmConfirm({ title: 'Update the panel to ' + (st && st.latest_version) + '?', message: 'The panel restarts, which also stops running Minecraft servers. Start them again afterwards.', confirmText: 'Update', danger: true });
+    var ok = await window.msmConfirm({ title: 'Update the panel to ' + (st && st.latest_version) + '?', message: st && st.safe_update === undefined ? 'The panel restarts, which also stops running Minecraft servers. Start them again afterwards.' : 'The panel restarts now. Running Minecraft servers are stopped cleanly (worlds saved) and started again after the restart. Players online will be disconnected for about a minute.', confirmText: 'Update', danger: true });
     if (!ok) return;
     $('stState').className = 'mut'; $('stState').textContent = 'Downloading and installing…';
     try {
@@ -209,7 +251,9 @@
   function cmRender(d) {
     cmLoading = true;
     $('cmNow').textContent = mb(d.panel_cached);
-    $('cmTot').textContent = 'of panel and server files in memory · ' + mb(d.system_cached) + ' cached in total';
+    $('cmTot').textContent = 'of backups, logs and update files in memory' +
+      (d.game_cached != null ? ' · ' + mb(d.game_cached) + ' of server game files kept' : '') +
+      ' · ' + mb(d.system_cached) + ' cached in total';
     $('cmOn').checked = !!d.enabled; $('cmEvery').value = String(d.every_hours);
     $('cmStop').checked = !!d.on_stop; $('cmRun').checked = !!d.running; $('cmEvt').checked = d.after_events !== false;
     Array.prototype.forEach.call(document.querySelectorAll('#cmCard .cm-sub'), function (el) { el.classList.toggle('off', !d.enabled); });
@@ -246,8 +290,58 @@
     b.disabled = false;
   });
 
+  // ---- Activity ----
+  var acLimit = 30;
+  function acDescribe(e) {
+    var p = String(e.path || ''), m = String(e.method || ''), ok = e.status < 400, x;
+    var srv = function (id) { return decodeURIComponent(id); };
+    if (p === '/login') return ok ? 'Signed in' : 'Failed sign-in attempt';
+    if ((x = p.match(/^\/servers\/([^/]+)\/(start|stop|restart)$/))) return { start: 'Started ', stop: 'Stopped ', restart: 'Restarted ' }[x[2]] + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/cmd$/))) return 'Sent a console command to ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/restore\//))) return 'Restored a backup of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/backup\/config$/))) return 'Changed backup settings of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/backup\/.+/)) && m === 'DELETE') return 'Deleted a backup of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/backup$/))) return 'Made a backup of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/update\/config$/))) return 'Changed modpack update settings of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/update\/(perform|install)/))) return 'Updated the modpack of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/players$/))) return 'Changed whitelist or operators of ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)\/(file|upload|mkdir|extract-zip)/))) return (m === 'DELETE' ? 'Deleted a file of ' : 'Changed files of ') + srv(x[1]);
+    if (p === '/servers/batch-delete') return 'Deleted servers';
+    if (p === '/servers/import') return 'Imported a server';
+    if (p === '/servers/export') return 'Exported a server';
+    if (p === '/servers') return 'Created a server';
+    if ((x = p.match(/^\/servers\/([^/]+)$/)) && m === 'DELETE') return 'Deleted server ' + srv(x[1]);
+    if ((x = p.match(/^\/servers\/([^/]+)/))) return 'Changed settings of ' + srv(x[1]);
+    if (p === '/settings/manager/update') return 'Updated the panel';
+    if (p === '/settings/manager/config') return 'Changed panel update settings';
+    if (p === '/settings/profile/password') return 'Changed own password';
+    if (p.indexOf('/settings/users') === 0) return 'Changed panel users';
+    if (p === '/settings/api-key') return 'Changed the CurseForge key';
+    if (p.indexOf('/settings') === 0) return 'Changed panel settings';
+    return m + ' ' + p;
+  }
+  async function acLoad() {
+    try {
+      var r = await apiFetch('/settings/activity?limit=' + acLimit);
+      if (!r.ok) { act.style.display = 'none'; return; }
+      var d = await r.json(), list = $('acList'); act.style.display = '';
+      list.textContent = '';
+      (d.items || []).forEach(function (e) {
+        var row = document.createElement('div'); row.className = 'ac';
+        var t = document.createElement('span'); t.className = 't'; t.textContent = ago(e.at); t.title = new Date(e.at).toLocaleString();
+        var w = document.createElement('span'); w.className = 'w'; w.textContent = acDescribe(e);
+        if (e.status >= 400) { var f = document.createElement('span'); f.className = 'f'; f.textContent = 'failed'; w.appendChild(f); }
+        var u = document.createElement('span'); u.className = 'u'; u.textContent = (e.user || (e.path === '/login' ? '' : 'unknown')) + (e.ip ? ' · ' + e.ip : '');
+        row.appendChild(t); row.appendChild(w); row.appendChild(u); list.appendChild(row);
+      });
+      if (!(d.items || []).length) list.innerHTML = '<div class="mut">Nothing recorded yet.</div>';
+      $('acMore').style.display = (d.items || []).length < acLimit ? 'none' : '';
+    } catch (e) { act.style.display = 'none'; }
+  }
+  $('acMore').addEventListener('click', function () { acLimit += 50; acLoad(); });
+
   // the panel calls these by name when the pane opens
-  window.loadManagerStatus = function () { cmLoad(); return load(); };
+  window.loadManagerStatus = function () { cmLoad(); acLoad(); return load(); };
   window.loadApiKey = loadKey;
-  if (document.readyState !== 'loading') { load(); loadKey(); cmLoad(); }
+  if (document.readyState !== 'loading') { load(); loadKey(); cmLoad(); acLoad(); }
 })();
