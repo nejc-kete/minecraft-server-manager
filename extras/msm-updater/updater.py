@@ -387,6 +387,7 @@ def run_job(sid, reason, check_only=False):
         with lock:
             running.discard(sid)
         set_status(sid, '')
+        cache_after('after modpack update', sid)
 
 
 def run_version(sid, file_id, label):
@@ -440,6 +441,7 @@ def run_version(sid, file_id, label):
                 st_['job']['finished'] = int(time.time())
             save_state(state)
         set_status(sid, '')
+        cache_after('after modpack update', sid)
 
 
 def scheduler():
@@ -1042,11 +1044,16 @@ def servers_overview():
         d = os.path.join(SERVERS_DIR, sid)
         if not os.path.isdir(d):
             continue
-        item = {'memory_gb': None, 'last_online': None}
+        item = {'memory_gb': None, 'last_online': None, 'loader': None, 'mc_version': None, 'max_players': None, 'last_backup': None}
         vt = os.path.join(d, 'variables.txt')
         try:
             with open(vt) as fh:
-                m = re.search(r'(?m)^JAVA_ARGS="[^"\n]*', fh.read())
+                vtxt = fh.read()
+            for key, field in (('MODLOADER', 'loader'), ('MINECRAFT_VERSION', 'mc_version')):
+                mm = re.search(r'(?m)^%s=["\']?([^"\'\n]{1,40})' % key, vtxt)
+                if mm:
+                    item[field] = mm.group(1).strip()
+            m = re.search(r'(?m)^JAVA_ARGS="[^"\n]*', vtxt)
             x = m and XMX_RE.search(m.group(0))
             if x:
                 n = int(x.group(1))
@@ -1055,6 +1062,17 @@ def servers_overview():
             pass
         try:
             item['last_online'] = int(os.stat(os.path.join(d, 'logs', 'latest.log')).st_mtime)
+        except OSError:
+            pass
+        try:
+            with open(os.path.join(d, 'server.properties'), encoding='latin-1') as fh:
+                mm = re.search(r'(?m)^max-players=(\d{1,5})', fh.read())
+            item['max_players'] = int(mm.group(1)) if mm else None
+        except OSError:
+            pass
+        try:
+            zips = [e.stat().st_mtime for e in os.scandir(os.path.join(d, 'backups')) if e.name.endswith('.zip')]
+            item['last_backup'] = int(max(zips)) if zips else None
         except OSError:
             pass
         out[sid] = item
@@ -1223,6 +1241,282 @@ def sh_fixer():
 
 
 _auth_cache = {}
+
+# ---- Cache cleaner: Linux keeps recently read/written files in memory (page cache). That memory is
+# released on demand anyway, but on a VM the host counts it as used. Optionally drop only the panel's
+# own files (server folders, backups, panel update backups) from the cache: never other programs' files.
+import subprocess
+CACHE_DEFAULTS = {'enabled': False, 'every_hours': 6, 'on_stop': True, 'running': False, 'after_events': True}
+PANEL_DIR = '/opt/mc-web-manager'
+UPDATES_DIR = PANEL_DIR + '/updates'
+PANEL_BIN = PANEL_DIR + '/mc-web-manager'
+
+
+def cache_cfg():
+    c = dict(CACHE_DEFAULTS)
+    c.update(state.get('cache') or {})
+    return c
+
+
+def _files_under(top):
+    out, stack = [], [top]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    try:
+                        if e.is_symlink():
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        elif e.is_file(follow_symlinks=False):
+                            out.append(e.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return out
+
+
+def _cached_bytes(files):
+    total = 0
+    for i in range(0, len(files), 400):
+        try:
+            r = subprocess.run(['fincore', '-b', '-n', '-o', 'RES', '--'] + files[i:i + 400],
+                               capture_output=True, text=True, timeout=60)
+            total += sum(int(x) for x in r.stdout.split() if x.isdigit())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    return total
+
+
+def _evict(files):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_NOATIME', 0)
+    for p in files:
+        try:
+            fd = os.open(p, flags)
+        except OSError:
+            try:
+                fd = os.open(p, flags & ~getattr(os, 'O_NOATIME', 0))
+            except OSError:
+                continue
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def _cache_targets(only_sid=None, include_running=False):
+    """Folders to clear: stopped servers whole, running servers only their backups folder."""
+    try:
+        status = {s.get('id'): s.get('status') for s in panel.call('GET', '/servers')}
+    except Exception:
+        status = {}
+    dirs = []
+    try:
+        names = os.listdir(SERVERS_DIR)
+    except OSError:
+        names = []
+    for sid in names:
+        if not ID_RE.match(sid) or (only_sid and sid != only_sid):
+            continue
+        p = os.path.join(SERVERS_DIR, sid)
+        if not os.path.isdir(p) or os.path.islink(p):
+            continue
+        st = status.get(sid)
+        if include_running or st in (None, 'Stopped', 'Error'):
+            dirs.append(p)
+        else:
+            dirs.append(os.path.join(p, 'backups'))
+    if not only_sid:
+        dirs += _panel_paths()
+    return dirs
+
+
+def _panel_paths():
+    """The panel's own files outside servers/: binary, old binaries, update downloads, uploads, backups, logs."""
+    out = []
+    try:
+        for e in os.scandir(PANEL_DIR):
+            if e.name != 'servers' and not e.is_symlink():
+                out.append(e.path)
+    except OSError:
+        pass
+    return out
+
+
+cache_busy = threading.Lock()
+
+
+def cache_after(reason, sid=None, delay=60):
+    """Free cache a little after an update/backup/install finished (if the user turned that on)."""
+    c = cache_cfg()
+    if not (c['enabled'] and c['after_events']):
+        return
+    def go():
+        time.sleep(delay)
+        clear_cache(reason, only_sid=sid)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def clear_cache(reason, only_sid=None, include_running=None, paths=None):
+    if include_running is None:
+        include_running = cache_cfg()['running']
+    if not cache_busy.acquire(blocking=False):
+        return None
+    try:
+        files = []
+        for d in (paths if paths is not None else _cache_targets(only_sid, include_running)):
+            if os.path.isdir(d) and not os.path.islink(d):
+                files += _files_under(d)
+            elif os.path.isfile(d) and not os.path.islink(d):
+                files.append(d)
+        before = _cached_bytes(files)
+        _evict(files)
+        after = _cached_bytes(files)
+        freed = max(0, before - after)
+        with lock:
+            c = state.setdefault('cache', {})
+            c['last_run'] = int(time.time())
+            c['last_freed'] = freed
+            c['last_reason'] = reason
+            save_state(state)
+        log('cache: freed %d MB (%s%s)' % (freed // 1048576, reason, ', ' + only_sid if only_sid else ''))
+        return freed
+    finally:
+        cache_busy.release()
+
+
+def cache_status():
+    c = cache_cfg()
+    files = []
+    files += _files_under(SERVERS_DIR)
+    for d in _panel_paths():
+        files += _files_under(d) if os.path.isdir(d) else [d]
+    mi = {}
+    try:
+        with open('/proc/meminfo') as fh:
+            for line in fh:
+                k, v = line.split(':', 1)
+                mi[k] = int(v.split()[0]) * 1024
+    except (OSError, ValueError):
+        pass
+    return {'enabled': c['enabled'], 'every_hours': c['every_hours'], 'on_stop': c['on_stop'], 'running': c['running'],
+            'after_events': c['after_events'],
+            'last_run': c.get('last_run'), 'last_freed': c.get('last_freed'), 'last_reason': c.get('last_reason'),
+            'panel_cached': _cached_bytes(files), 'system_cached': mi.get('Cached', 0) + mi.get('Buffers', 0),
+            'mem_total': mi.get('MemTotal', 0), 'mem_available': mi.get('MemAvailable', 0)}
+
+
+def set_cache_cfg(body):
+    new = {'enabled': bool(body.get('enabled')), 'on_stop': bool(body.get('on_stop', True)),
+           'running': bool(body.get('running', False)), 'after_events': bool(body.get('after_events', True))}
+    h = int(body.get('every_hours', 6))
+    if h not in (0, 1, 3, 6, 12, 24):
+        raise ValueError('every_hours must be 0, 1, 3, 6, 12 or 24')
+    new['every_hours'] = h
+    with lock:
+        state.setdefault('cache', {}).update(new)
+        save_state(state)
+
+
+def _bin_id():
+    try:
+        st = os.stat(PANEL_BIN)
+        return '%d:%d' % (st.st_ino, int(st.st_mtime))
+    except OSError:
+        return ''
+
+
+def _new_backups(since, done):
+    """Backup files (server backups, panel update downloads) written after `since` and untouched for 30 s."""
+    out, now = [], time.time()
+    try:
+        names = os.listdir(SERVERS_DIR)
+    except OSError:
+        names = []
+    dirs = [os.path.join(SERVERS_DIR, d, 'backups') for d in names if ID_RE.match(d)] + [PANEL_DIR + '/backups', UPDATES_DIR]
+    for d in dirs:
+        if not os.path.isdir(d) or os.path.islink(d):
+            continue
+        for p in _files_under(d):
+            try:
+                m = os.stat(p).st_mtime
+            except OSError:
+                continue
+            if since - 5 <= m < now - 30 and (p, m) not in done:   # file times lag the clock slightly
+                out.append((m, p))
+    return out
+
+
+def _tree_quiet(path, secs):
+    """True when nothing in the top two levels of `path` changed for `secs` seconds (an install has finished)."""
+    newest = 0
+    try:
+        for e in os.scandir(path):
+            newest = max(newest, e.stat(follow_symlinks=False).st_mtime)
+            if e.is_dir(follow_symlinks=False):
+                for f in os.scandir(e.path):
+                    newest = max(newest, f.stat(follow_symlinks=False).st_mtime)
+    except OSError:
+        return False
+    return time.time() - newest > secs
+
+
+def cache_cleaner():
+    time.sleep(60)
+    prev = {}
+    bin_seen, bk_since, known = _bin_id(), time.time(), None
+    bk_done = set()
+    fresh = {}       # newly created server id -> first seen
+    while True:
+        try:
+            c = cache_cfg()
+            if c['enabled']:
+                cur = {s.get('id'): s.get('status') for s in panel.call('GET', '/servers')}
+                if c['after_events']:
+                    b = _bin_id()
+                    if b and b != bin_seen:          # the panel updated itself (new binary, old one kept as backup)
+                        bin_seen = b
+                        clear_cache('after panel update', paths=_panel_paths())
+                    nb = _new_backups(bk_since, bk_done)
+                    if nb:
+                        bk_done.update((p, m) for m, p in nb)
+                        if len(bk_done) > 2000:
+                            bk_done.clear()
+                            bk_since = time.time() - 30
+                        clear_cache('after backup', paths=[p for _, p in nb])
+                    ids = {k for k in cur if k and ID_RE.match(k)}
+                    if known is not None:
+                        for k in ids - known:
+                            fresh.setdefault(k, time.time())
+                    known = ids
+                    for k in list(fresh):
+                        if k not in ids or time.time() - fresh[k] > 6 * 3600:
+                            fresh.pop(k, None)
+                        elif cur.get(k) in ('Stopped', 'Error') and _tree_quiet(os.path.join(SERVERS_DIR, k), 180):
+                            fresh.pop(k, None)
+                            clear_cache('after install', only_sid=k)
+                else:
+                    bin_seen, bk_since, known = _bin_id(), time.time(), None
+                if c['on_stop']:
+                    for sid, st in cur.items():
+                        if st in ('Stopped', 'Error') and prev.get(sid) in ('Running', 'Stopping', 'Starting') and sid and ID_RE.match(sid):
+                            time.sleep(5)   # let the last world save land on disk
+                            clear_cache('server stopped', only_sid=sid)
+                prev = cur
+                every = c['every_hours'] * 3600
+                if every and time.time() - (c.get('last_run') or 0) >= every:
+                    clear_cache('every %d h' % c['every_hours'])
+            else:
+                prev = {}
+        except Exception as e:
+            log('cache: %s' % e)
+        time.sleep(30)
+
 
 class H(BaseHTTPRequestHandler):
     server_version = 'msm-updater'
@@ -1433,6 +1727,10 @@ class H(BaseHTTPRequestHandler):
             self.send(404, {'error': 'not found'})
 
     def do_GET(self):
+        if self.path.split('?')[0] == '/__msm/api/cache':
+            if not self.authorised():
+                return self.send(401, {'error': 'Admins only'})
+            return self.send(200, cache_status())
         if self.path.split('?')[0] == '/__msm/api/servers-overview':
             if not self.authorised():
                 return self.send(401, {'error': 'Admins only'})
@@ -1499,6 +1797,25 @@ class H(BaseHTTPRequestHandler):
             return self.twofa('POST')
         if self.path.startswith('/settings/') and self.gate('POST'):
             return
+        if self.path.split('?')[0] in ('/__msm/api/cache', '/__msm/api/cache/clear'):
+            if not self.authorised():
+                return self.send(401, {'error': 'Admins only'})
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+                body = json.loads(self.rfile.read(min(n, 2000)) or b'{}')
+            except ValueError:
+                return self.send(400, {'error': 'Invalid request'})
+            if self.path.split('?')[0].endswith('/clear'):
+                freed = clear_cache('by hand', include_running=bool(body.get('running', cache_cfg()['running'])))
+                if freed is None:
+                    return self.send(409, {'error': 'Already clearing'})
+                st = cache_status(); st['freed'] = freed
+                return self.send(200, st)
+            try:
+                set_cache_cfg(body)
+            except (ValueError, TypeError) as e:
+                return self.send(400, {'error': str(e)})
+            return self.send(200, cache_status())
         if self.path.split('?')[0] == '/__msm/api/cf-test':
             if not self.authorised():
                 return self.send(401, {'error': 'Admins only'})
@@ -1635,5 +1952,6 @@ if __name__ == '__main__':
     threading.Thread(target=reaper, daemon=True).start()
     threading.Thread(target=port_keeper, daemon=True).start()
     threading.Thread(target=sh_fixer, daemon=True).start()
+    threading.Thread(target=cache_cleaner, daemon=True).start()
     log('msm-updater listening on %s:%d' % LISTEN)
     ThreadingHTTPServer(LISTEN, H).serve_forever()

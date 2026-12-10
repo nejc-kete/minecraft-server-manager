@@ -167,6 +167,7 @@ install_rust() {
     fi
     log "Installing Rust toolchain (needed to build from source)..."
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable 2>/dev/null || return 1
+    RUST_INSTALLED_HERE=1
     if [ -f "$HOME/.cargo/env" ]; then
         # shellcheck disable=SC1091
         source "$HOME/.cargo/env"
@@ -248,6 +249,14 @@ else
         cargo build --release
         cp "target/release/mc-web-manager" "$APP_DIR/$APP_NAME"
         chmod +x "$APP_DIR/$APP_NAME"
+        # the build output (~300 MB) and a toolchain installed just for this (~1.5 GB)
+        # are not needed to run the panel
+        log "Removing build files..."
+        cargo clean 2>/dev/null || rm -rf target
+        if [ "${RUST_INSTALLED_HERE:-0}" = 1 ] && [ "${MSM_KEEP_RUST:-0}" != 1 ]; then
+            log "Removing the Rust toolchain installed for the build (set MSM_KEEP_RUST=1 to keep it)..."
+            rustup self uninstall -y >/dev/null 2>&1 || true
+        fi
     else
         err "No binary and no source found. Please provide mc-web-manager binary or source code."
     fi
@@ -424,6 +433,9 @@ fi
 # 13. Print summary
 # ============================================================
 SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
+
+# downloaded .deb packages are not needed once installed (saves disk space and page cache)
+apt-get clean 2>/dev/null || true
 
 echo ""
 echo -e "${BLUE}============================================${NC}"

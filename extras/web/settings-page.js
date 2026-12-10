@@ -1,7 +1,7 @@
 /* mc-web-manager UI add-on: cleaner Settings → Servers pane.
  * Panel card: version + "Up to date · checked X ago" + Check now, plain toggles,
- * update checks as a drop-down, and a warning that a panel update undoes the
- * 1 GB modpack fix and may break the add-ons. CurseForge card: masked key status,
+ * update checks as a drop-down, and a warning that a panel update restarts it
+ * (which stops running Minecraft servers). CurseForge card: masked key status,
  * Test key (msm-updater /__msm/api/cf-test), replace key. Text only, never HTML.
  */
 (function () {
@@ -31,7 +31,8 @@
     '#msmSet .ib:hover{color:var(--text);border-color:#4a4a4a}#msmSet .ib[disabled]{opacity:.5;cursor:default}',
     '#msmSet .warn{display:flex;gap:.5rem;align-items:flex-start;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.07);color:#fbbf24;border-radius:8px;padding:.6rem .75rem;font-size:.8rem;margin-top:.4rem;line-height:1.45}',
     '#msmSet .warn svg{flex-shrink:0;margin-top:.1rem}',
-    '#msmSet .saved{font-size:.75rem;min-height:1em;margin-top:.5rem}'
+    '#msmSet .saved{font-size:.75rem;min-height:1em;margin-top:.5rem}',
+    '#msmSet .cm-sub.off{opacity:.45;pointer-events:none}'
   ].join('\n');
   document.head.appendChild(css);
 
@@ -55,8 +56,20 @@
       '<div class="ln"><span>Check for panel updates</span><select id="stEvery" aria-label="How often to check for panel updates">' +
         '<option value="0">Off</option><option value="60">Every hour</option><option value="360">Every 6 hours</option><option value="1440">Every day</option><option value="10080">Every week</option></select></div>' +
       '<label class="ln switch-row"><span>Install panel updates by itself<span class="sub">Restarts the panel when an update arrives</span></span>' + sw('stAuto') + '</label>' +
-      '<div class="warn">' + ic('warn', 16) + '<span>Updating the panel replaces the fix that lets modpacks over 1 GB install, and may break the extra tabs and styling. Keep this off, update by hand, and ask for the fix to be re-applied afterwards.</span></div>' +
+      '<div class="warn">' + ic('warn', 16) + '<span>Updating restarts the panel, which also stops running Minecraft servers. Update when nobody is playing, then start them again.</span></div>' +
       '<div class="saved mut" id="stSaved"></div>' +
+    '</div>' +
+    '<div class="card" id="cmCard"><h3>Memory cache</h3>' +
+      '<div class="row"><span><span class="ver" id="cmNow">…</span> <span class="mut" id="cmTot"></span></span>' +
+      '<button class="ib" id="cmFree" type="button" style="margin-left:auto">' + ic('refresh') + 'Free now</button></div>' +
+      '<div class="mut" style="margin-top:.35rem">Linux keeps recently used files in memory to make them faster to open, and gives that memory back as soon as a program needs it. Proxmox still counts it as used. Freeing it only touches the panel\'s own files: servers, backups, the panel program and its update downloads.</div>' +
+      '<label class="ln switch-row"><span>Free cached server files automatically</span>' + sw('cmOn') + '</label>' +
+      '<div class="ln cm-sub"><span>How often</span><select id="cmEvery" aria-label="How often to free cached server files">' +
+        '<option value="0">Only when a server stops</option><option value="1">Every hour</option><option value="3">Every 3 hours</option><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="24">Every day</option></select></div>' +
+      '<label class="ln switch-row cm-sub"><span>After updates, backups and new installs<span class="sub">Panel updates, modpack updates, every new backup, and a newly installed server once it\'s done</span></span>' + sw('cmEvt') + '</label>' +
+      '<label class="ln switch-row cm-sub"><span>Right after a server stops<span class="sub">Frees that server\'s files once it has shut down</span></span>' + sw('cmStop') + '</label>' +
+      '<label class="ln switch-row cm-sub"><span>Include running servers<span class="sub">Otherwise only their backups are freed. Running servers read their files again afterwards, which can cause a short lag.</span></span>' + sw('cmRun') + '</label>' +
+      '<div class="saved mut" id="cmMsg"></div>' +
     '</div>' +
     '<div class="card"><h3>CurseForge API key</h3>' +
       '<div class="row"><span id="stKey" class="mut">Loading…</span><span id="stKeyTest" class="mut"></span>' +
@@ -140,7 +153,7 @@
   $('stEvery').addEventListener('change', save);
   $('stAuto').addEventListener('change', async function () {
     if (this.checked) {
-      var ok = await window.msmConfirm({ title: 'Install panel updates by itself?', message: 'A panel update undoes the 1 GB modpack fix and may break the extra tabs until they are re-checked. Only turn this on if you accept that.', confirmText: 'Turn on', danger: true });
+      var ok = await window.msmConfirm({ title: 'Install panel updates by itself?', message: 'The panel restarts by itself when an update arrives, which also stops running Minecraft servers.', confirmText: 'Turn on', danger: true });
       if (!ok) { this.checked = false; return; }
     }
     save();
@@ -155,7 +168,7 @@
     b.disabled = false;
   });
   $('stUpdate').addEventListener('click', async function () {
-    var ok = await window.msmConfirm({ title: 'Update the panel to ' + (st && st.latest_version) + '?', message: 'The panel restarts. This undoes the fix for modpacks over 1 GB, and the extra tabs may need to be re-checked afterwards.', confirmText: 'Update', danger: true });
+    var ok = await window.msmConfirm({ title: 'Update the panel to ' + (st && st.latest_version) + '?', message: 'The panel restarts, which also stops running Minecraft servers. Start them again afterwards.', confirmText: 'Update', danger: true });
     if (!ok) return;
     $('stState').className = 'mut'; $('stState').textContent = 'Downloading and installing…';
     try {
@@ -189,8 +202,52 @@
   $('stNewKey').addEventListener('keydown', function (e) { if (e.key === 'Enter') saveKey(); });
   $('stNewKey').addEventListener('input', function () { $('stKeyMsg').textContent = ''; });
 
+  // ---- Memory cache card (msm-updater /__msm/api/cache)
+  function mb(b) { b = +b || 0; return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB'; }
+  function agoSec(t) { return t ? ago(new Date(t * 1000).toISOString()) : ''; }
+  var cmLoading = false, cmT = null;
+  function cmRender(d) {
+    cmLoading = true;
+    $('cmNow').textContent = mb(d.panel_cached);
+    $('cmTot').textContent = 'of panel and server files in memory · ' + mb(d.system_cached) + ' cached in total';
+    $('cmOn').checked = !!d.enabled; $('cmEvery').value = String(d.every_hours);
+    $('cmStop').checked = !!d.on_stop; $('cmRun').checked = !!d.running; $('cmEvt').checked = d.after_events !== false;
+    Array.prototype.forEach.call(document.querySelectorAll('#cmCard .cm-sub'), function (el) { el.classList.toggle('off', !d.enabled); });
+    var m = $('cmMsg');
+    if (d.last_run) { m.className = 'saved mut'; m.textContent = 'Last freed ' + agoSec(d.last_run) + ' · ' + mb(d.last_freed) + (d.last_reason ? ' (' + d.last_reason + ')' : ''); }
+    cmLoading = false;
+  }
+  async function cmApi(path, body) {
+    var o = { headers: { Authorization: 'Bearer ' + tok() } };
+    if (body) { o.method = 'POST'; o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
+    var r = await fetch('/__msm/api/' + path, o), d = {};
+    try { d = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    return d;
+  }
+  async function cmLoad() { try { cmRender(await cmApi('cache')); } catch (e) { $('cmNow').textContent = '—'; $('cmMsg').className = 'saved bad'; $('cmMsg').textContent = "Couldn't load: " + e.message; } }
+  function cmSave() {
+    if (cmLoading) return;
+    Array.prototype.forEach.call(document.querySelectorAll('#cmCard .cm-sub'), function (el) { el.classList.toggle('off', !$('cmOn').checked); });
+    var m = $('cmMsg'); m.className = 'saved mut'; m.textContent = 'Saving…';
+    clearTimeout(cmT);
+    cmT = setTimeout(async function () {
+      try {
+        cmRender(await cmApi('cache', { enabled: $('cmOn').checked, every_hours: +$('cmEvery').value, on_stop: $('cmStop').checked, running: $('cmRun').checked, after_events: $('cmEvt').checked }));
+        m.className = 'saved ok'; m.textContent = 'Saved';
+      } catch (e) { m.className = 'saved bad'; m.textContent = "Couldn't save: " + e.message; }
+    }, 300);
+  }
+  ['cmOn', 'cmEvery', 'cmEvt', 'cmStop', 'cmRun'].forEach(function (id) { $(id).addEventListener('change', cmSave); });
+  $('cmFree').addEventListener('click', async function () {
+    var b = this, m = $('cmMsg'); b.disabled = true; m.className = 'saved mut'; m.textContent = 'Freeing…';
+    try { var d = await cmApi('cache/clear', { running: $('cmRun').checked }); cmRender(d); m.className = 'saved ok'; m.textContent = 'Freed ' + mb(d.freed); }
+    catch (e) { m.className = 'saved bad'; m.textContent = "Couldn't free: " + e.message; }
+    b.disabled = false;
+  });
+
   // the panel calls these by name when the pane opens
-  window.loadManagerStatus = load;
+  window.loadManagerStatus = function () { cmLoad(); return load(); };
   window.loadApiKey = loadKey;
-  if (document.readyState !== 'loading') { load(); loadKey(); }
+  if (document.readyState !== 'loading') { load(); loadKey(); cmLoad(); }
 })();

@@ -6121,6 +6121,34 @@ async fn check_manager_update(req: HttpRequest) -> impl Responder {
     }
 }
 
+/// Remove leftovers of earlier updates in `dir`: old downloads, unpacked
+/// copies, and all but the `keep` newest binary backups.
+fn prune_update_leftovers(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut backups = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let path = e.path();
+        let is_link = e.file_type().map(|t| t.is_symlink()).unwrap_or(true);
+        if is_link {
+            continue;
+        }
+        if name.starts_with("staging-") && path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else if name.starts_with("mc-web-manager-") && name.ends_with(".zip") && path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        } else if name.starts_with("backup-") && path.is_file() {
+            backups.push(name);
+        }
+    }
+    // names are backup-<YYYYmmdd-HHMMSS>-<version>, so sorting by name sorts by date
+    backups.sort();
+    let drop = backups.len().saturating_sub(keep);
+    for name in backups.into_iter().take(drop) {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
 /// Download the release zip, verify it contains a plausible binary, back up the
 /// running executable, swap it in, then restart the systemd service.
 fn download_and_install_manager(release: &ManagerRelease) -> Result<String, String> {
@@ -6222,7 +6250,13 @@ fn download_and_install_manager(release: &ManagerRelease) -> Result<String, Stri
         )
     })?;
 
-    // 4. restart the service
+    // 4. tidy up: the download and the unpacked copy are no longer needed, and
+    //    only the two most recent backups are kept for rolling back
+    let _ = std::fs::remove_dir_all(&staging);
+    let _ = std::fs::remove_file(&zip_path);
+    prune_update_leftovers(dir, 2);
+
+    // 5. restart the service
     let (restarted, _) = systemctl_cmd(&["restart", "mc-web-manager"]);
 
     Ok(format!(

@@ -27,7 +27,7 @@
 
   var ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
   // [13:42:28] [main/FATAL] [ne.mi.se.ServerMain/]: message
-  var HEAD = /^(\[\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\])(\s*)(\[[^\]]*?\/(INFO|WARN|WARNING|ERROR|FATAL|DEBUG|TRACE)\](?:\s*\[[^\]]*\])?:?)?(.*)$/;
+  var HEAD = /^(\[(?:\d{1,2}[A-Za-z]{3}\d{4} )?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\])(\s*)(\[[^\]]*?\/(INFO|WARN|WARNING|ERROR|FATAL|DEBUG|TRACE)\](?:\s*\[[^\]]*\])?:?)?(.*)$/;
 
   function classify(level, msg, whole) {
     if (/^\s+at\s|^\s+\.\.\.\s\d+\s(more|common frames omitted)|^\s+~\[/.test(whole)) return 'cc-st';

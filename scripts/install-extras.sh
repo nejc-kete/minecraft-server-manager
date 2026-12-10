@@ -46,6 +46,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     systemctl disable --now msm-updater mc-panel-firewall 2>/dev/null || true
     rm -f /etc/systemd/system/msm-updater.service /etc/systemd/system/mc-panel-firewall.service \
           /etc/systemd/system/msm-updater.service.d/memory.conf /etc/systemd/system/mc-web-manager.service.d/memory.conf \
+          /etc/systemd/system/msm-updater.service.d/hardening.conf /etc/systemd/system/mc-web-manager.service.d/hardening.conf \
           /etc/nginx/sites-enabled/mc-panel /etc/nginx/sites-available/mc-panel \
           /etc/nginx/conf.d/mc-panel-gzip.conf /etc/nginx/conf.d/mc-panel-login-limit.conf /etc/mc-panel-firewall.nft
     rm -rf "$WEB_DIR" "$HELPER_DIR"
@@ -69,6 +70,7 @@ log "Installing packages (nginx, python3, nftables, openssl)..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq nginx python3 nftables openssl curl >/dev/null
+apt-get clean 2>/dev/null || true   # drop the downloaded .deb files
 
 # ------------------------------------------------------------------ 2. browser add-ons
 log "Installing browser add-ons to $WEB_DIR..."
@@ -161,6 +163,8 @@ for unit in msm-updater mc-web-manager; do
     mkdir -p "/etc/systemd/system/$unit.service.d"
     printf '[Service]\n# Fewer glibc malloc arenas: the same work with less memory held per thread.\nEnvironment=MALLOC_ARENA_MAX=2\n' \
         > "/etc/systemd/system/$unit.service.d/memory.conf"
+    # sandbox (the panel's version keeps sudo working for its own restart/start-on-boot)
+    sed "s#/opt/mc-web-manager#$APP_DIR#g" "$SRC/system/$unit-hardening.conf" > "/etc/systemd/system/$unit.service.d/hardening.conf"
 done
 # the old separate .sh fixer is now part of the helper
 systemctl disable --now msm-sh-exec 2>/dev/null || true

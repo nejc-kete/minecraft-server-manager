@@ -13,6 +13,17 @@
   var css = document.createElement('style');
   css.textContent = 'button.tab[onclick*="\'schedule\'"],#section-schedule,.nav-item[onclick*="templates"],.mobile-menu-item[onclick*="templates"]{display:none!important}';
   document.head.appendChild(css);
+
+  // Sidebar "Create server": outlined instead of a solid green block, so the page's own
+  // main button (e.g. Start) stays the most prominent thing on screen.
+  var cs = document.createElement('style');
+  cs.textContent = '.add-server-btn{background:transparent!important;color:var(--accent-green,#22c55e)!important;border:1px solid rgba(34,197,94,.55)!important;box-shadow:none!important;font-weight:500!important;padding:.45rem .75rem!important;font-size:.85rem!important}' +
+    '.add-server-btn:hover{background:rgba(34,197,94,.08)!important;border-color:var(--accent-green,#22c55e)!important;transform:none!important}' +
+    '.add-server-btn svg{width:14px!important;height:14px!important}';
+  document.head.appendChild(cs);
+  document.addEventListener('DOMContentLoaded', function () {
+    Array.prototype.forEach.call(document.querySelectorAll('.add-server-btn span'), function (s) { if (/Create New Server/.test(s.textContent)) s.textContent = 'Create server'; });
+  });
   if (typeof window.loadSchedule === 'function') window.loadSchedule = function () {};
 
 
