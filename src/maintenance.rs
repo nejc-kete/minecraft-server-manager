@@ -102,15 +102,85 @@ fn idle_minutes(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn set_idle_minutes(id: &str, minutes: u64) {
+/// Change one per-server option, keeping the others.
+fn set_option(id: &str, key: &str, value: Option<serde_json::Value>) {
     let _g = SETTINGS_LOCK.lock();
     let mut all: HashMap<String, serde_json::Value> = read_json(SERVER_OPTIONS);
-    if minutes == 0 {
+    let entry = all.entry(id.to_string()).or_insert_with(|| json!({}));
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    let m = entry.as_object_mut().unwrap_or_else(|| unreachable!());
+    match value {
+        Some(v) => {
+            m.insert(key.to_string(), v);
+        }
+        None => {
+            m.remove(key);
+        }
+    }
+    if m.is_empty() {
         all.remove(id);
-    } else {
-        all.insert(id.to_string(), json!({ "idle_minutes": minutes }));
     }
     write_json(SERVER_OPTIONS, &all);
+}
+
+fn set_idle_minutes(id: &str, minutes: u64) {
+    set_option(id, "idle_minutes", (minutes > 0).then(|| json!(minutes)));
+}
+
+/// Free a stopped server's game files from the page cache this long after it
+/// stopped or was last updated. Default: right away. `None` = never (keep
+/// them cached, for faster starts).
+pub const DEFAULT_GAME_CACHE_SECS: u64 = 0;
+const MAX_GAME_CACHE_SECS: u64 = 365 * 86_400;
+/// After a free, look again this often: files read while the server is
+/// stopped (a backup, the Files tab) are dropped again.
+const GAME_CACHE_RECHECK_SECS: i64 = 10 * 60;
+/// Smaller leftovers aren't worth a pass.
+const GAME_CACHE_MIN_BYTES: u64 = 8 * 1_048_576;
+
+fn game_cache_secs(id: &str) -> Option<u64> {
+    match server_options_all().get(id).and_then(|v| v.get("free_game_cache_after")) {
+        Some(v) if v.as_str() == Some("never") => None,
+        Some(v) => Some(v.as_u64().unwrap_or(DEFAULT_GAME_CACHE_SECS)),
+        None => Some(DEFAULT_GAME_CACHE_SECS),
+    }
+}
+
+fn game_cache_json(id: &str) -> serde_json::Value {
+    match game_cache_secs(id) {
+        Some(n) => json!(n),
+        None => json!("never"),
+    }
+}
+
+/// When the server last did something: it stopped, wrote its log, or an
+/// update replaced its files.
+fn last_activity(dir: &Path, stopped_at: Option<i64>) -> i64 {
+    let mtime = |p: PathBuf| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    [mtime(dir.to_path_buf()), mtime(dir.join("logs").join("latest.log")), mtime(dir.join("mods")), stopped_at.unwrap_or(0)]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+}
+
+/// Drop every file of one server from the page cache (they stay on disk).
+fn free_game_files(dir: &Path) -> u64 {
+    let mut files = Vec::new();
+    files_under(dir, &mut files);
+    let before = cached_bytes(&files);
+    for f in &files {
+        evict(f);
+    }
+    before.saturating_sub(cached_bytes(&files))
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +589,7 @@ fn options_json(state: &web::Data<AppState>, id: &str) -> Option<serde_json::Val
     let total = meminfo().get("MemTotal").copied().unwrap_or(0) as f64 / 1_073_741_824.0;
     Some(json!({
         "idle_minutes": idle_minutes(id),
+        "free_game_cache_after": game_cache_json(id),
         "jvm": jvm_info(&me.directory),
         "memory_gb": memory_gb(me),
         "mem_total_gb": (total * 10.0).round() / 10.0,
@@ -561,6 +632,16 @@ pub async fn set_server_options(
         }
         set_idle_minutes(&id, n);
     }
+    if let Some(v) = body.get("free_game_cache_after") {
+        if v.as_str() == Some("never") {
+            set_option(&id, "free_game_cache_after", Some(json!("never")));
+        } else {
+            let Some(n) = v.as_u64().filter(|n| *n <= MAX_GAME_CACHE_SECS) else {
+                return HttpResponse::BadRequest().json(json!({"error": "Use 0 (right away) up to 365 days, or never"}));
+            };
+            set_option(&id, "free_game_cache_after", (n != DEFAULT_GAME_CACHE_SECS).then(|| json!(n)));
+        }
+    }
     if let Some(v) = body.get("jvm_flags").and_then(|v| v.as_bool()) {
         if let Err(e) = set_jvm_flags(&dir, v) {
             return HttpResponse::BadRequest().json(json!({"error": e}));
@@ -585,6 +666,10 @@ pub fn spawn_background(state: web::Data<AppState>) {
     tokio::spawn(async move {
         let mut prev: HashMap<String, ServerStatus> = HashMap::new();
         let mut last_seen: HashMap<String, std::time::Instant> = HashMap::new();
+        // when each server stopped (seen by this panel), and the activity time
+        // whose game files were already freed, so they're freed only once
+        let mut stopped_at: HashMap<String, i64> = HashMap::new();
+        let mut checked_at: HashMap<String, (i64, i64)> = HashMap::new();
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             let now = std::time::Instant::now();
@@ -600,6 +685,40 @@ pub fn spawn_background(state: web::Data<AppState>) {
             for (id, status, dir) in &snapshot {
                 // a server that just stopped: free its backups and logs
                 let was_running = matches!(prev.get(id), Some(ServerStatus::Running) | Some(ServerStatus::Stopping));
+                if was_running && matches!(status, ServerStatus::Stopped | ServerStatus::Error) {
+                    stopped_at.insert(id.clone(), chrono::Utc::now().timestamp());
+                }
+                // game files of a stopped server: it doesn't need them in memory
+                let keep = game_cache_secs(id);
+                if let (Some(keep), ServerStatus::Stopped | ServerStatus::Error) = (keep, status) {
+                    let active = last_activity(Path::new(dir), stopped_at.get(id).copied());
+                    let now_s = chrono::Utc::now().timestamp();
+                    // a few seconds' grace so a server that just stopped has flushed its files
+                    let due = now_s - active >= (keep as i64).max(20);
+                    // look again after new activity, or every 10 minutes
+                    let fresh = match checked_at.get(id) {
+                        Some((a, t)) => *a != active || now_s - t >= GAME_CACHE_RECHECK_SECS,
+                        None => true,
+                    };
+                    if due && fresh {
+                        checked_at.insert(id.clone(), (active, now_s));
+                        let (only, d) = (id.clone(), PathBuf::from(dir));
+                        std::thread::spawn(move || {
+                            lower_this_thread_priority();
+                            let mut files = Vec::new();
+                            files_under(&d, &mut files);
+                            if cached_bytes(&files) < GAME_CACHE_MIN_BYTES {
+                                return;
+                            }
+                            let freed = free_game_files(&d);
+                            if freed > 0 {
+                                println!("[cache] freed {} MB of {}'s game files (server not running)", freed / 1_048_576, only);
+                            }
+                        });
+                    }
+                } else {
+                    checked_at.remove(id);
+                }
                 if was_running && matches!(status, ServerStatus::Stopped | ServerStatus::Error) && c.enabled && c.on_stop {
                     let only = id.clone();
                     std::thread::spawn(move || {
@@ -650,6 +769,7 @@ pub fn spawn_background(state: web::Data<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     #[test]
     fn jvm_flags_round_trip() {

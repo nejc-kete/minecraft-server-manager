@@ -217,6 +217,17 @@
     memWarn.textContent = w; memWarn.style.display = w ? 'flex' : 'none';
     return opts;
   }
+  // seconds <-> "1d:00h:00m:00s"
+  function fmtDhms(t) {
+    t = Math.max(0, Math.floor(t || 0));
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return Math.floor(t / 86400) + 'd:' + p(Math.floor(t % 86400 / 3600)) + 'h:' + p(Math.floor(t % 3600 / 60)) + 'm:' + p(t % 60) + 's';
+  }
+  function parseDhms(v) {
+    var m = /^\s*(\d{1,3})d\s*:\s*(\d{1,2})h\s*:\s*(\d{1,2})m\s*:\s*(\d{1,2})s\s*$/i.exec(v || '');
+    if (!m || +m[2] > 23 || +m[3] > 59 || +m[4] > 59) return null;
+    return +m[1] * 86400 + +m[2] * 3600 + +m[3] * 60 + +m[4];
+  }
   async function openOptions() {
     var o = await loadOpts(true) || {};
     var bg = document.createElement('div'); bg.id = 'msmOptBg';
@@ -226,6 +237,7 @@
       '<div class="row"><span>Stop when nobody is playing<span class="sub">Frees the server\'s memory after this long with nobody online</span></span><select id="msmIdle" aria-label="Stop when nobody is playing">' +
         mins.map(function (x) { return '<option value="' + x[0] + '">' + x[1] + '</option>'; }).join('') + '</select></div>' +
       '<label class="row"><span>Recommended Java settings<span class="sub" id="msmJvSub">Tuned memory settings (Aikar\'s flags) for smoother play. Takes effect at the next start.</span></span><span class="switch"><input type="checkbox" id="msmJv"><span class="slider"></span></span></label>' +
+      '<div class="row"><span>Free game files from memory after it stops<span class="sub">A stopped server doesn\'t need its mods and world in memory. 0d:00h:00m:00s frees them right away; a longer time keeps them for a quick restart; <b>never</b> always keeps them. They stay on disk either way.</span></span><input id="msmGc" type="text" spellcheck="false" autocomplete="off" aria-label="Free game files from memory after" placeholder="0d:00h:00m:00s" style="width:10.5em;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:center;padding:.4rem .5rem;background:var(--bg-dark,#171717);border:1px solid var(--border,#383838);border-radius:6px;color:inherit"></div>' +
       '<div class="row"><span>Memory limit<span class="sub" id="msmMemSub"></span></span><span id="msmMemV"></span></div>' +
       '<div class="err" id="msmOptErr"></div>' +
       '<div class="btns"><button type="button" class="btn" id="msmOptCancel">Cancel</button><button type="button" class="btn btn-primary" id="msmOptSave">Save</button></div></div>';
@@ -235,6 +247,7 @@
     document.addEventListener('keydown', esc);
     bg.addEventListener('click', function (e) { if (e.target === bg) close(); });
     $('msmIdle').value = String(o.idle_minutes || 0);
+    $('msmGc').value = o.free_game_cache_after === 'never' ? 'never' : fmtDhms(o.free_game_cache_after || 0);
     var jvBox = $('msmJv'); jvBox.checked = !!jv.enabled;
     if (!jv.supported) { jvBox.disabled = true; $('msmJvSub').textContent = "Not available for this server: it isn't started through variables.txt."; }
     else if (jv.conflict) { jvBox.disabled = true; $('msmJvSub').textContent = 'This server already uses another garbage collector (' + jv.conflict + ').'; }
@@ -245,7 +258,13 @@
     $('msmOptCancel').onclick = close;
     $('msmOptSave').onclick = async function () {
       var b = this; b.disabled = true; $('msmOptErr').textContent = '';
-      var body = { idle_minutes: +$('msmIdle').value };
+      var gcText = $('msmGc').value.trim().toLowerCase();
+      var gc = gcText === 'never' ? 'never' : parseDhms(gcText);
+      if (gc === null || (gc !== 'never' && gc > 365 * 86400)) {
+        $('msmOptErr').textContent = 'Write it as 0d:00h:00m:00s (up to 365 days), or never.';
+        b.disabled = false; $('msmGc').focus(); return;
+      }
+      var body = { idle_minutes: +$('msmIdle').value, free_game_cache_after: gc };
       if (!jvBox.disabled) body.jvm_flags = jvBox.checked;
       try {
         opts = await api('server-options/' + encodeURIComponent(serverId), body); optsT = Date.now();
