@@ -86,10 +86,10 @@ log "=== Minepanel extras installer ==="
 log "Panel port: $PANEL_PORT (will be reachable only through HTTPS)"
 
 # ------------------------------------------------------------------ 1. packages
-log "Installing packages (nginx, nftables, openssl; python3 for the country list and update status scripts)..."
+log "Installing packages (nginx, nftables, openssl, curl)..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq nginx python3 nftables openssl curl >/dev/null
+apt-get install -y -qq nginx nftables openssl curl >/dev/null
 apt-get clean 2>/dev/null || true   # drop the downloaded .deb files
 
 # ------------------------------------------------------------------ 2. browser add-ons

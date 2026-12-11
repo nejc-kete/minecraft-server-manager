@@ -9684,7 +9684,7 @@ echo hello").unwrap();
     fn java_override_is_a_label_not_a_path() {
         assert_eq!(resolve_java(""), "java");
         assert_eq!(resolve_java("../../tmp/evil"), "java");
-        assert_eq!(resolve_java("/usr/bin/python3"), "java");
+        assert_eq!(resolve_java("/usr/bin/perl"), "java");
         assert_eq!(resolve_java(".."), "java");
     }
 

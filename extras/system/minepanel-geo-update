@@ -1,81 +1,64 @@
-#!/usr/bin/python3 -I
-"""Minepanel: allow the web panel only from chosen countries (plus local networks).
+#!/bin/bash
+# Minepanel: allow the web panel only from chosen countries (plus local networks).
+#
+# Reads COUNTRIES from /etc/default/minepanel-geo (e.g. COUNTRIES="SI"; empty =
+# allow everyone), downloads RIPE NCC's public list of which addresses belong
+# to which country, writes the nginx allow-list and reloads nginx. If anything
+# fails, the previous list stays in use. Runs weekly from minepanel-geo-update.timer.
+set -euo pipefail
+umask 022
 
-Reads COUNTRIES from /etc/default/minepanel-geo (e.g. COUNTRIES="SI"; empty = allow everyone),
-downloads RIPE NCC's public list of which addresses belong to which country, writes the
-nginx allow-list and reloads nginx. If anything fails, the previous list stays in use.
-Runs weekly from minepanel-geo-update.timer.
-"""
-import ipaddress, os, re, shutil, subprocess, sys, tempfile, urllib.request
+CONF=/etc/default/minepanel-geo
+OUT=/etc/nginx/minepanel-geo-allow.conf
+SOURCE=https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest
 
-CONF = '/etc/default/minepanel-geo'
-OUT = '/etc/nginx/minepanel-geo-allow.conf'
-SOURCES = ['https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest']
-NGINX = '/usr/sbin/nginx'
+die() { echo "$*" >&2; exit 1; }
 
+# COUNTRIES="SI HR,AT" -> SI,HR,AT (two-letter codes only; the file is never executed)
+raw=$(sed -n 's/^[[:space:]]*COUNTRIES[[:space:]]*=[[:space:]]*"\{0,1\}\([A-Za-z ,]*\)"\{0,1\}[[:space:]]*$/\1/p' "$CONF" 2>/dev/null | tail -1 || true)
+cc=$(printf '%s\n' "$raw" | tr ', ' '\n\n' | tr '[:lower:]' '[:upper:]' | grep -E '^[A-Z]{2}$' | sort -u | paste -sd, - || true)
 
-def countries():
-    try:
-        with open(CONF) as fh:
-            m = re.search(r'^\s*COUNTRIES\s*=\s*"?([A-Za-z ,]*)"?\s*$', fh.read(), re.M)
-    except FileNotFoundError:
-        return []
-    return sorted({c.upper() for c in re.split(r'[ ,]+', m.group(1)) if re.fullmatch(r'[A-Za-z]{2}', c)}) if m else []
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
+if [ -n "$cc" ]; then
+    curl -fsS --max-time 300 -A minepanel-geo-update -o "$tmp/ripe" "$SOURCE" \
+        || die "download failed; keeping the previous list"
+    # IPv4 entries are "first address|count": split each range into CIDR
+    # blocks. IPv6 entries are already "address|prefix length".
+    awk -F'|' -v want=",$cc," '
+        function ip2n(s,   a) { split(s, a, "."); return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4] }
+        function n2ip(n) { return int(n / 16777216) % 256 "." int(n / 65536) % 256 "." int(n / 256) % 256 "." n % 256 }
+        NF >= 7 && index(want, "," $2 ",") && ($7 == "allocated" || $7 == "assigned") {
+            if ($3 == "ipv4" && $4 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $5 ~ /^[0-9]+$/ && $5 > 0 && $5 <= 16777216) {
+                start = ip2n($4); end = start + $5 - 1
+                while (start <= end) {
+                    size = 1; bits = 32
+                    while (bits > 0 && start % (size * 2) == 0 && start + size * 2 - 1 <= end) { size *= 2; bits-- }
+                    print n2ip(start) "/" bits " 1;"
+                    start += size
+                }
+            } else if ($3 == "ipv6" && $4 ~ /^[0-9a-fA-F:]+$/ && $5 ~ /^[0-9]+$/ && $5 <= 128) {
+                print $4 "/" $5 " 1;"
+            }
+        }' "$tmp/ripe" > "$tmp/nets"
+    v4=$(grep -c '^[0-9]*\.' "$tmp/nets" || true)
+    v6=$(grep -c ':' "$tmp/nets" || true)
+    [ "$v4" -ge 10 ] || die "only $v4 IPv4 ranges for $cc; keeping the previous list"
+    { echo "# countries: $cc ($v4 IPv4 + $v6 IPv6 ranges, from RIPE NCC)"; cat "$tmp/nets"; } > "$tmp/new"
+else
+    v4=0; v6=0
+    printf '# no countries set in %s: everyone allowed\n0.0.0.0/0 1;\n::/0 1;\n' "$CONF" > "$tmp/new"
+fi
 
-def ranges(cc):
-    nets = []
-    for url in SOURCES:
-        req = urllib.request.Request(url, headers={'User-Agent': 'minepanel-geo-update'})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            for raw in r:
-                f = raw.decode('ascii', 'replace').strip().split('|')
-                if len(f) < 7 or f[1] not in cc or f[6] not in ('allocated', 'assigned'):
-                    continue
-                try:
-                    if f[2] == 'ipv4':
-                        start = ipaddress.IPv4Address(f[3])
-                        n = int(f[4])
-                        if not 0 < n <= 2 ** 24:
-                            continue
-                        nets += ipaddress.summarize_address_range(start, start + (n - 1))
-                    elif f[2] == 'ipv6':
-                        nets.append(ipaddress.IPv6Network('%s/%d' % (f[3], int(f[4]))))
-                except ValueError:
-                    continue
-    v4 = list(ipaddress.collapse_addresses(n for n in nets if n.version == 4))
-    v6 = list(ipaddress.collapse_addresses(n for n in nets if n.version == 6))
-    return v4, v6
-
-
-def main():
-    cc = countries()
-    if cc:
-        v4, v6 = ranges(cc)
-        if len(v4) < 10:
-            sys.exit('only %d IPv4 ranges for %s; keeping the previous list' % (len(v4), ','.join(cc)))
-        body = '# countries: %s (%d IPv4 + %d IPv6 ranges, from RIPE NCC)\n' % (','.join(cc), len(v4), len(v6))
-        body += ''.join('%s 1;\n' % n for n in v4 + v6)
-    else:
-        v4 = v6 = []
-        body = '# no countries set in %s: everyone allowed\n0.0.0.0/0 1;\n::/0 1;\n' % CONF
-    old = None
-    if os.path.exists(OUT):
-        old = OUT + '.prev'
-        shutil.copy2(OUT, old)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(OUT), prefix='.minepanel-geo-')
-    with os.fdopen(fd, 'w') as fh:
-        fh.write(body)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, OUT)
-    t = subprocess.run([NGINX, '-t', '-q'], capture_output=True, text=True)
-    if t.returncode != 0:
-        if old:
-            os.replace(old, OUT)
-        sys.exit('nginx rejected the new list, previous one restored: ' + t.stderr.strip())
-    subprocess.run(['systemctl', 'reload', 'nginx'], check=False)
-    print('panel allowed from: %s (%d IPv4 + %d IPv6 ranges) and local networks' % (','.join(cc) or 'everywhere', len(v4), len(v6)))
-
-
-if __name__ == '__main__':
-    main()
+new=$(mktemp "$(dirname "$OUT")/.minepanel-geo-XXXXXX")
+cat "$tmp/new" > "$new"
+chmod 644 "$new"
+if [ -e "$OUT" ]; then cp -p "$OUT" "$OUT.prev"; fi
+mv -f "$new" "$OUT"
+if ! err=$(/usr/sbin/nginx -t -q 2>&1); then
+    if [ -e "$OUT.prev" ]; then mv -f "$OUT.prev" "$OUT"; fi
+    die "nginx rejected the new list, previous one restored: $err"
+fi
+systemctl reload nginx || true
+echo "panel allowed from: ${cc:-everywhere} ($v4 IPv4 + $v6 IPv6 ranges) and local networks"

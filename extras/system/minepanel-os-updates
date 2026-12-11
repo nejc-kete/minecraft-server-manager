@@ -31,19 +31,24 @@ write_status() {
         reboot=true
         reboot_pkgs=$(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null || true)
     fi
-    python3 -I - "$STATE/status.json" "$auto" "$last_run" "$last_pkgs" "$pending" "$security" "$reboot" "$reboot_pkgs" "$(uname -r)" <<'PY'
-import json, sys, os, time
-out, auto, last_run, last_pkgs, pending, security, reboot, reboot_pkgs, kernel = sys.argv[1:]
-d = {"auto": auto == "true", "last_run": last_run or None, "last_result": last_pkgs or None,
-     "pending": int(pending or 0), "pending_security": int(security or 0),
-     "reboot_required": reboot == "true", "reboot_packages": reboot_pkgs.split(),
-     "kernel": kernel, "checked_at": int(time.time())}
-tmp = out + ".tmp"
-with open(tmp, "w") as fh:
-    json.dump(d, fh)
-os.chmod(tmp, 0o644)
-os.replace(tmp, out)
-PY
+    local pkgs="" p
+    for p in $reboot_pkgs; do
+        [[ "$p" =~ ^[A-Za-z0-9.+:~_-]+$ ]] && pkgs="$pkgs${pkgs:+,}\"$p\""
+    done
+    {
+        printf '{"auto": %s, "last_run": %s, "last_result": %s, ' "$auto" "$(json_str "$last_run")" "$(json_str "$last_pkgs")"
+        printf '"pending": %d, "pending_security": %d, ' "${pending:-0}" "${security:-0}"
+        printf '"reboot_required": %s, "reboot_packages": [%s], ' "$reboot" "$pkgs"
+        printf '"kernel": %s, "checked_at": %d}\n' "$(json_str "$(uname -r)")" "$(date +%s)"
+    } > "$STATE/status.json.tmp"
+    chmod 644 "$STATE/status.json.tmp"
+    mv -f "$STATE/status.json.tmp" "$STATE/status.json"
+}
+
+# "text" as a JSON string (null when empty); control characters are dropped
+json_str() {
+    if [ -z "$1" ]; then echo null; return; fi
+    printf '"%s"' "$(printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
 case "${1:-}" in
