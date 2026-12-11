@@ -68,6 +68,14 @@
       '<div class="mut" id="stNote" style="margin-top:.6rem">Updating restarts the panel. Running Minecraft servers are stopped cleanly first (worlds are saved) and started again automatically.</div>' +
       '<div class="saved mut" id="stSaved"></div>' +
     '</div>' +
+    '<div class="card" id="luCard" style="display:none"><h3>Linux updates</h3>' +
+      '<div class="row"><span id="luState" class="mut">Loading…</span>' +
+      '<button class="ib" id="luNow" type="button" style="margin-left:auto">' + ic('refresh') + 'Install now</button></div>' +
+      '<label class="ln switch-row"><span>Install updates automatically<span class="sub">Every night: security fixes and Debian updates, including nginx, OpenSSL and Java. Java waits while a Minecraft server is running.</span></span>' + sw('luAuto') + '</label>' +
+      '<div class="ln"><span>Restart when an update needs it<span class="sub">For example a new kernel. Only when nobody is playing; servers stop cleanly and start again afterwards.</span></span><select id="luReboot" aria-label="When the machine may restart for updates">' +
+        '<option value="off">Never (I restart myself)</option><option value="2">Between 02:00 and 04:00</option><option value="3">Between 03:00 and 05:00</option><option value="4">Between 04:00 and 06:00</option><option value="5">Between 05:00 and 07:00</option></select></div>' +
+      '<div class="saved mut" id="luMsg"></div>' +
+    '</div>' +
     '<div class="card" id="cmCard"><h3>Memory cache</h3>' +
       '<div class="row"><span><span class="ver" id="cmNow">…</span> <span class="mut" id="cmTot"></span></span>' +
       '<button class="ib" id="cmFree" type="button" style="margin-left:auto">' + ic('refresh') + 'Free now</button></div>' +
@@ -300,6 +308,52 @@
     b.disabled = false;
   });
 
+  // ---- Linux updates (panel 0.0.95+) ----
+  var luLoading = false;
+  function luRender(d) {
+    var card = $('luCard');
+    if (!d || !d.available) { card.style.display = d && d.available === false ? '' : 'none'; if (d && d.available === false) { $('luState').textContent = 'Not set up on this machine. Run the installer\'s install-extras.sh to add it.'; $('luAuto').disabled = true; $('luReboot').disabled = true; $('luNow').style.display = 'none'; } return; }
+    card.style.display = '';
+    luLoading = true;
+    var st = d.status || {}, el = $('luState');
+    el.textContent = '';
+    var main = document.createElement('span');
+    if (d.reboot_required) { main.className = 'upd'; main.textContent = 'Restart needed to finish updates' + (st.reboot_packages && st.reboot_packages.length ? ' (' + st.reboot_packages.join(', ') + ')' : ''); }
+    else if (st.pending) { main.className = 'upd'; main.textContent = st.pending + ' update' + (st.pending === 1 ? '' : 's') + ' waiting' + (st.pending_security ? ' (' + st.pending_security + ' security)' : ''); }
+    else { main.className = 'ok'; main.innerHTML = ic('check'); main.appendChild(document.createTextNode(' Up to date')); }
+    el.appendChild(main);
+    var bits = [];
+    if (st.kernel) bits.push('kernel ' + st.kernel.split('+')[0]);
+    if (st.last_run) bits.push('last automatic run ' + ago(st.last_run.replace(' ', 'T')));
+    if (st.checked_at) bits.push('checked ' + ago(new Date(st.checked_at * 1000).toISOString()));
+    if (bits.length) { var a = document.createElement('span'); a.className = 'mut'; a.textContent = ' · ' + bits.join(' · '); el.appendChild(a); }
+    $('luAuto').checked = !!st.auto;
+    $('luReboot').value = d.reboot_mode === 'window' ? String(d.window_start) : 'off';
+    if (!$('luReboot').value) $('luReboot').value = 'off';
+    luLoading = false;
+  }
+  async function luApi(body) {
+    var o = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+    var r = await apiFetch('/settings/os-updates', o), d = {};
+    try { d = await r.json(); } catch (e) {}
+    if (r.status === 404) return null;            // panel before 0.0.95
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    return d;
+  }
+  async function luLoad() { try { luRender(await luApi()); } catch (e) { $('luCard').style.display = ''; $('luState').className = 'bad'; $('luState').textContent = "Couldn't load: " + e.message; } }
+  async function luSave(body, label) {
+    if (luLoading) return;
+    var m = $('luMsg'); m.className = 'saved mut'; m.textContent = label || 'Saving…';
+    try { luRender(await luApi(body)); m.className = 'saved ok'; m.textContent = body.install_now ? 'Installing in the background. This can take a few minutes.' : 'Saved'; }
+    catch (e) { m.className = 'saved bad'; m.textContent = "Couldn't save: " + e.message; luLoad(); }
+  }
+  $('luAuto').addEventListener('change', function () { luSave({ auto: this.checked }); });
+  $('luReboot').addEventListener('change', function () {
+    var v = this.value;
+    luSave(v === 'off' ? { reboot_mode: 'off' } : { reboot_mode: 'window', window_start: +v });
+  });
+  $('luNow').addEventListener('click', function () { luSave({ install_now: true }, 'Starting…'); });
+
   // ---- Activity ----
   var acLimit = 30;
   function acDescribe(e) {
@@ -351,7 +405,7 @@
   $('acMore').addEventListener('click', function () { acLimit += 50; acLoad(); });
 
   // the panel calls these by name when the pane opens
-  window.loadManagerStatus = function () { cmLoad(); acLoad(); return load(); };
+  window.loadManagerStatus = function () { cmLoad(); acLoad(); luLoad(); return load(); };
   window.loadApiKey = loadKey;
-  if (document.readyState !== 'loading') { load(); loadKey(); cmLoad(); acLoad(); }
+  if (document.readyState !== 'loading') { load(); loadKey(); cmLoad(); acLoad(); luLoad(); }
 })();

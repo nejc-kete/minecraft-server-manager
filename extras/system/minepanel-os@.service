@@ -1,0 +1,7 @@
+[Unit]
+Description=Minepanel Linux updates: %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/minepanel-os-updates %i

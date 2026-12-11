@@ -1,0 +1,3 @@
+# Managed by the Minepanel installer - do not edit by hand.
+# Linux updates: the panel may only start these fixed actions.
+mcmanager ALL=(root) NOPASSWD: /usr/bin/systemctl start minepanel-os@auto-on.service, /usr/bin/systemctl start minepanel-os@auto-off.service, /usr/bin/systemctl start minepanel-os@status.service, /usr/bin/systemctl start --no-block minepanel-os@install-now.service, /usr/bin/systemctl start --no-block minepanel-os@reboot.service

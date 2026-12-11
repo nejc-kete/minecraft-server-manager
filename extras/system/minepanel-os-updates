@@ -1,0 +1,88 @@
+#!/bin/bash
+# Minepanel: automatic Linux updates (Debian's unattended-upgrades).
+# Runs as root, only through minepanel-os@<action>.service, which the panel
+# may start with sudo. The panel itself stays unprivileged and sandboxed.
+#
+#   auto-on      turn automatic updates on (security + Debian point releases
+#                + Adoptium Java), checked every day
+#   auto-off     turn them off
+#   install-now  look for updates and install them now
+#   reboot       restart the machine, only if an update needs it
+#   java-hold    (before each run) hold Java while a Minecraft server runs
+#   status       write /var/lib/minepanel-os/status.json for the panel
+set -euo pipefail
+umask 022
+STATE=/var/lib/minepanel-os
+AUTO=/etc/apt/apt.conf.d/20auto-upgrades
+HOLD=/etc/apt/apt.conf.d/53minepanel-java-hold
+LOG=/var/log/unattended-upgrades/unattended-upgrades.log
+mkdir -p "$STATE"
+
+write_status() {
+    local auto=false last_run="" last_pkgs="" pending=0 security=0 reboot=false reboot_pkgs=""
+    if grep -qs 'APT::Periodic::Unattended-Upgrade "1"' "$AUTO"; then auto=true; fi
+    if [ -r "$LOG" ]; then
+        last_run=$(grep -E "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:,]+ INFO Starting unattended upgrades" "$LOG" | tail -1 | cut -c1-19 || true)
+        last_pkgs=$(grep -E "INFO (All upgrades installed|Packages that will be upgraded:|No packages found)" "$LOG" | tail -1 | sed -E 's/^[0-9-]+ [0-9:,]+ INFO //' || true)
+    fi
+    pending=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep -c '^Inst ' || true)
+    security=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep '^Inst ' | grep -ci 'security' || true)
+    if [ -f /run/reboot-required ]; then
+        reboot=true
+        reboot_pkgs=$(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null || true)
+    fi
+    python3 -I - "$STATE/status.json" "$auto" "$last_run" "$last_pkgs" "$pending" "$security" "$reboot" "$reboot_pkgs" "$(uname -r)" <<'PY'
+import json, sys, os, time
+out, auto, last_run, last_pkgs, pending, security, reboot, reboot_pkgs, kernel = sys.argv[1:]
+d = {"auto": auto == "true", "last_run": last_run or None, "last_result": last_pkgs or None,
+     "pending": int(pending or 0), "pending_security": int(security or 0),
+     "reboot_required": reboot == "true", "reboot_packages": reboot_pkgs.split(),
+     "kernel": kernel, "checked_at": int(time.time())}
+tmp = out + ".tmp"
+with open(tmp, "w") as fh:
+    json.dump(d, fh)
+os.chmod(tmp, 0o644)
+os.replace(tmp, out)
+PY
+}
+
+case "${1:-}" in
+    auto-on)
+        cat > "$AUTO" <<'CONF'
+// Managed by Minepanel (Settings -> Servers -> Linux updates)
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+CONF
+        write_status ;;
+    auto-off)
+        cat > "$AUTO" <<'CONF'
+// Managed by Minepanel (Settings -> Servers -> Linux updates)
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "0";
+CONF
+        write_status ;;
+    java-hold)
+        # Replacing Java under a running Minecraft server can crash it, so
+        # Java waits for a run when no server is up.
+        if pgrep -x java >/dev/null; then
+            printf '// Managed by Minepanel: a Minecraft server is running\nUnattended-Upgrade::Package-Blacklist { "temurin-"; };\n' > "$HOLD"
+        else
+            rm -f "$HOLD"
+        fi ;;
+    install-now)
+        "$0" java-hold
+        apt-get update -q || true
+        unattended-upgrade -v || true
+        write_status ;;
+    reboot)
+        if [ -f /run/reboot-required ]; then
+            logger -t minepanel-os "restarting for updates: $(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null)"
+            systemctl reboot
+        fi ;;
+    status)
+        write_status ;;
+    *)
+        echo "usage: $0 auto-on|auto-off|install-now|reboot|java-hold|status" >&2
+        exit 2 ;;
+esac

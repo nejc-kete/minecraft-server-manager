@@ -7,13 +7,24 @@
   'use strict';
   if (typeof window.apiFetch !== 'function') return;
   var cache = null, cacheAt = 0, inflight = null;
+  // Panel 0.0.95+ answers this itself; older panels: the helper. The login is
+  // the session cookie; a stored 'cookie' placeholder is never sent as a token.
+  function panelOrHelper(panelPath, helperPath, opts) {
+    var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
+    var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
+    var o = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h });
+    return fetch(panelPath, o).then(function (r) {
+      if (r.status !== 404) return r;
+      return fetch(helperPath, Object.assign({}, o, { headers: { Authorization: 'Bearer ' + (t === 'cookie' ? 'cookie' : t) } }));
+    });
+  }
 
   function getCpu() {
     if (cache && Date.now() - cacheAt < 2500) return Promise.resolve(cache);
     if (inflight) return inflight;
     var tok = '';
     try { tok = localStorage.getItem('token') || ''; } catch (e) {}
-    inflight = fetch('/__msm/api/cpu', { headers: { Authorization: 'Bearer ' + tok }, cache: 'no-store' })
+    inflight = panelOrHelper('/servers-cpu', '/__msm/api/cpu')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d) { cache = d; cacheAt = Date.now(); } return d; })
       .catch(function () { return null; })

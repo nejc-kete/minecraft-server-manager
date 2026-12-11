@@ -1,0 +1,10 @@
+// Minepanel: what automatic updates install and how.
+// Debian security updates and point releases come from 50unattended-upgrades;
+// Java (Adoptium) is added here. The panel decides when to restart.
+Unattended-Upgrade::Origins-Pattern {
+        "site=packages.adoptium.net";
+};
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::MinimalSteps "true";

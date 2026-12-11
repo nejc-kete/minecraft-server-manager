@@ -51,7 +51,11 @@ if [ "${1:-}" = "--uninstall" ]; then
           /etc/nginx/conf.d/mc-panel-gzip.conf /etc/nginx/conf.d/mc-panel-login-limit.conf /etc/mc-panel-firewall.nft \
           /etc/nginx/conf.d/mc-panel-geo.conf /etc/nginx/minepanel-geo-allow.conf /etc/nginx/minepanel-geo-allow.conf.prev \
           /usr/local/sbin/minepanel-geo-update /etc/systemd/system/minepanel-geo-update.service \
-          /etc/systemd/system/minepanel-geo-update.timer
+          /etc/systemd/system/minepanel-geo-update.timer \
+          /usr/local/sbin/minepanel-os-updates /etc/systemd/system/minepanel-os@.service \
+          /etc/systemd/system/apt-daily-upgrade.service.d/minepanel.conf /etc/apt/apt.conf.d/52minepanel-unattended \
+          /etc/apt/apt.conf.d/53minepanel-java-hold /etc/sudoers.d/minepanel-os
+    # automatic updates stay as they are (20auto-upgrades); turn them off with: dpkg-reconfigure unattended-upgrades
     rm -rf "$WEB_DIR" "$HELPER_DIR"
     [ -e /etc/nginx/sites-available/default ] && ln -sf /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
     systemctl daemon-reload
@@ -148,6 +152,24 @@ systemctl reload nginx 2>/dev/null || systemctl restart nginx
 systemctl daemon-reload
 /usr/local/sbin/minepanel-geo-update || warn "Country list not updated; the previous one stays in use"
 systemctl enable -q --now minepanel-geo-update.timer
+
+# Linux updates (Settings -> Servers -> Linux updates): Debian's unattended-upgrades does the
+# installing as root; the panel may only start fixed actions of minepanel-os@.service.
+# MSM_AUTO_UPDATES=1 turns automatic updates on now; otherwise they stay off until switched on.
+apt-get install -y -qq unattended-upgrades >/dev/null || warn "unattended-upgrades could not be installed"
+install -m 755 "$SRC/system/minepanel-os-updates" /usr/local/sbin/minepanel-os-updates
+install -m 644 "$SRC/system/minepanel-os@.service" /etc/systemd/system/minepanel-os@.service
+install -d /etc/systemd/system/apt-daily-upgrade.service.d
+install -m 644 "$SRC/system/minepanel-apt-daily-upgrade.conf" /etc/systemd/system/apt-daily-upgrade.service.d/minepanel.conf
+install -m 644 "$SRC/system/52minepanel-unattended" /etc/apt/apt.conf.d/52minepanel-unattended
+sed "s/^mcmanager /$APP_USER /" "$SRC/system/minepanel-os.sudoers" > /etc/sudoers.d/minepanel-os.new
+chmod 440 /etc/sudoers.d/minepanel-os.new
+if visudo -cf /etc/sudoers.d/minepanel-os.new >/dev/null; then mv /etc/sudoers.d/minepanel-os.new /etc/sudoers.d/minepanel-os
+else rm -f /etc/sudoers.d/minepanel-os.new; warn "Linux updates sudo rule is invalid; the Settings switch won't work"; fi
+systemctl daemon-reload
+if [ "${MSM_AUTO_UPDATES:-}" = "1" ]; then /usr/local/sbin/minepanel-os-updates auto-on
+elif [ ! -f /etc/apt/apt.conf.d/20auto-upgrades ]; then /usr/local/sbin/minepanel-os-updates auto-off
+else /usr/local/sbin/minepanel-os-updates status; fi
 
 # ------------------------------------------------------------------ 5. firewall
 log "Restricting the panel's plain-HTTP port $PANEL_PORT to this machine..."

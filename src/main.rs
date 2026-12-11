@@ -1,4 +1,6 @@
 mod maintenance;
+mod os_updates;
+mod server_info;
 mod models;
 mod frontend;
 use models::*;
@@ -5026,6 +5028,9 @@ async fn main() -> std::io::Result<()> {
 
     // Memory cache cleaner and "stop when nobody plays" (see maintenance.rs)
     maintenance::spawn_background(state.clone());
+    // Restarts for Linux updates and per-server CPU readings
+    os_updates::spawn_background(state.clone());
+    server_info::spawn_cpu_sampler(state.clone());
 
     // Auto-backup background task
     let auto_backup_state = state.clone();
@@ -5293,6 +5298,10 @@ async fn main() -> std::io::Result<()> {
             .route("/settings/cache/clear", web::post().to(maintenance::clear_cache_now))
             .route("/servers/{id}/options", web::get().to(maintenance::get_server_options))
             .route("/servers/{id}/options", web::post().to(maintenance::set_server_options))
+            .route("/settings/os-updates", web::get().to(os_updates::get_os_updates))
+            .route("/settings/os-updates", web::post().to(os_updates::set_os_updates))
+            .route("/servers-overview", web::get().to(server_info::servers_overview))
+            .route("/servers-cpu", web::get().to(server_info::servers_cpu))
             .route("/settings/manager/config", web::post().to(save_manager_config_handler))
             .route("/settings/manager/check", web::post().to(check_manager_update))
             .route("/settings/manager/update", web::post().to(install_manager_update))

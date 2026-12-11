@@ -108,11 +108,22 @@
 
   // real memory (variables.txt for modpacks) and last time the server wrote its log, from msm-updater
   var ovP = null, ovT = 0;
+  // Panel 0.0.95+ answers this itself; older panels: the helper. The login is
+  // the session cookie; a stored 'cookie' placeholder is never sent as a token.
+  function panelOrHelper(panelPath, helperPath, opts) {
+    var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
+    var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
+    var o = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h });
+    return fetch(panelPath, o).then(function (r) {
+      if (r.status !== 404) return r;
+      return fetch(helperPath, Object.assign({}, o, { headers: { Authorization: 'Bearer ' + (t === 'cookie' ? 'cookie' : t) } }));
+    });
+  }
   function overview() {
     if (ovP && Date.now() - ovT < 30000) return ovP;
     ovT = Date.now();
     var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
-    ovP = fetch('/__msm/api/servers-overview', { headers: { Authorization: 'Bearer ' + t } })
+    ovP = panelOrHelper('/servers-overview', '/__msm/api/servers-overview')
       .then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
     return ovP;
   }
