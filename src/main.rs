@@ -15,7 +15,6 @@ use actix_web::body::BoxBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse};
 use actix_web::middleware::{from_fn, Next};
 use actix_web::Error;
-use actix_cors::Cors;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Mutex;
@@ -3032,18 +3031,26 @@ fn parse_cf_manifest(json: &serde_json::Value) -> Option<CfManifest> {
 }
 
 /// Largest total uncompressed size `extract_zip_safely` accepts (20 GB).
+/// Largest server archive the import accepts (nginx allows the same).
+const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// Extract a zip without letting entries escape `dest` (path traversal) and
 /// without unpacking a zip bomb.
 fn extract_zip_safely(bytes: &[u8], dest: &str) -> Result<(), String> {
-    let cursor = std::io::Cursor::new(bytes);
-    let mut zip = zip::ZipArchive::new(cursor).map_err(|e| format!("Zip error: {}", e))?;
+    extract_zip_from(std::io::Cursor::new(bytes), dest)
+}
+
+/// Unpack an archive into `dest`: every entry must stay inside it (also
+/// through existing symlinks), symlink entries become plain files, and the
+/// total size is capped.
+fn extract_zip_from<R: std::io::Read + std::io::Seek>(reader: R, dest: &str) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(reader).map_err(|e| format!("Zip error: {}", e))?;
     let dest_path = std::path::Path::new(dest);
     let mut total: u64 = 0;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| format!("Zip error: {}", e))?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| format!("Zip error: {}", e))?.to_string();
         let Some(out_path) = safe_resolve_path(dest_path, &name) else {
             return Err(format!("Unsafe path in archive: {}", name));
         };
@@ -3126,6 +3133,9 @@ fn install_loader(
         .map_err(|e| format!("Could not download {}: {}", loader, e))?;
     if bytes.is_empty() {
         return Err(format!("Downloaded {} installer is empty", loader));
+    }
+    if loader != "fabric" {
+        verify_maven_sha1(&url, &bytes, ua)?;
     }
     std::fs::write(&installer_path, &bytes).map_err(|e| e.to_string())?;
     if !installer_path.exists() || installer_path.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
@@ -3325,8 +3335,9 @@ pub async fn login_user(
             .clone(),
     };
     let password = payload.password.clone();
-    // ~100k PBKDF2 rounds is CPU-heavy: keep it off the async worker threads.
-    let password_ok = web::block(move || verify_password(&password, &hash))
+    // Password hashing is deliberately slow: keep it off the async worker threads.
+    let hash_for_check = hash.clone();
+    let password_ok = web::block(move || verify_password(&password, &hash_for_check))
         .await
         .unwrap_or(false);
 
@@ -3335,6 +3346,18 @@ pub async fn login_user(
             // second step: the authenticator code, when the account has 2FA on
             if let Err(msg) = twofa::check_login(&payload.username, payload.otp.as_deref()) {
                 return HttpResponse::Unauthorized().json(json!({"error": msg, "need_otp": true}));
+            }
+            // passwords stored the old way are re-saved as Argon2id now that we know them
+            if password_needs_upgrade(&hash) {
+                let (pw, user) = (payload.password.clone(), payload.username.clone());
+                let new_hash = web::block(move || hash_password(&pw)).await.ok();
+                if let Some(h) = new_hash {
+                    let mut users = data.users.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(u) = users.get_mut(&user) {
+                        u.password_hash = h;
+                        persist_users(&users);
+                    }
+                }
             }
             let token = new_session_token();
             data.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), Session {
@@ -3405,6 +3428,9 @@ pub async fn create_server(
     let server_type = payload.server_type.clone().unwrap_or_else(|| "vanilla".to_string());
     let mc_version = payload.mc_version.clone().unwrap_or_else(|| "26.3".to_string());
     let memory = payload.memory.clone().unwrap_or_else(|| "2G".to_string());
+    if !valid_memory(&memory) {
+        return HttpResponse::BadRequest().json(json!({"error": "Memory must look like 4G or 4096M"}));
+    }
     let startup_file = payload.startup_file.clone().unwrap_or_else(|| "start.sh".to_string());
     let auto_update = payload.auto_update.unwrap_or(false);
     let accept_eula = payload.accept_eula.unwrap_or(true);
@@ -3671,8 +3697,15 @@ fn start_script_is_ours(dir: &std::path::Path) -> bool {
 
 /// Write start.sh for `target` (a jar name, or run.sh). Shared by server creation
 /// and by config saves, so a memory or java_override change actually takes effect.
+/// A Java memory size such as "2G" or "4096M". Anything else could put
+/// shell syntax into start.sh or extra flags on the java command line.
+pub fn valid_memory(m: &str) -> bool {
+    let (num, unit) = m.split_at(m.len().saturating_sub(1));
+    !num.is_empty() && num.len() <= 6 && num.chars().all(|c| c.is_ascii_digit()) && matches!(unit, "M" | "m" | "G" | "g")
+}
+
 fn write_start_script(dir: &std::path::Path, target: &str, memory: &str, java_override: &str) -> String {
-    let mem = if memory.is_empty() { "2G" } else { memory };
+    let mem = if valid_memory(memory) { memory } else { "2G" };
     let body = if target.ends_with(".sh") {
         // Forge run.sh: put the right Java on PATH and point JAVA_HOME at the JDK
         // root - the parent of bin, NOT bin itself.
@@ -3707,6 +3740,36 @@ fn write_start_script(dir: &std::path::Path, target: &str, memory: &str, java_ov
     let _ = std::fs::write(&path, &script);
     let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     script
+}
+
+fn sha1_hex(data: &[u8]) -> String {
+    use sha1::Digest;
+    hex_encode(&sha1::Sha1::digest(data))
+}
+
+/// Maven repositories publish `<file>.sha1` next to each file: compare when
+/// it is there. A wrong checksum stops the install; a missing one is logged.
+fn verify_maven_sha1(url: &str, data: &[u8], ua: Option<&str>) -> Result<(), String> {
+    let mut req = ureq::get(&format!("{}.sha1", url)).timeout(std::time::Duration::from_secs(30));
+    if let Some(ua) = ua {
+        req = req.set("User-Agent", ua);
+    }
+    let want = match req.call().ok().and_then(|r| r.into_string().ok()) {
+        Some(t) => t.split_whitespace().next().unwrap_or("").to_lowercase(),
+        None => {
+            eprintln!("[download] no checksum published for {}", url);
+            return Ok(());
+        }
+    };
+    if want.len() != 40 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
+        eprintln!("[download] unreadable checksum for {}", url);
+        return Ok(());
+    }
+    let got = sha1_hex(data);
+    if got != want {
+        return Err(format!("Checksum mismatch for {}: expected {}, got {}", url, want, got));
+    }
+    Ok(())
 }
 
 pub fn download_server_jar(
@@ -3778,9 +3841,15 @@ pub fn download_vanilla_jar(
         .ok_or("No server jar URL")?;
 
     let jar_name = format!("minecraft_server_{}.jar", mc_version);
+    let expected_sha1 = downloads.get("sha1").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
 
     // Download the jar
     let buf = download_bytes_progressed(jar_url, None, progress, server_id, "Downloading server jar...")?;
+    match expected_sha1 {
+        Some(want) if sha1_hex(&buf) == want => {}
+        Some(want) => return Err(format!("SHA-1 mismatch: expected {}, got {}", want, sha1_hex(&buf))),
+        None => return Err("Mojang gave no checksum for this server jar".to_string()),
+    }
 
     let jar_path = format!("{}/{}", server_dir, jar_name);
     std::fs::create_dir_all(server_dir)
@@ -4101,25 +4170,19 @@ pub fn safe_resolve_path(base: &std::path::Path, sub: &str) -> Option<std::path:
         }
         return None;
     }
-    // For non-existent targets (writes), check parent
-    if let Some(parent) = joined.parent() {
-        if parent.exists() {
-            let canonical_parent = std::fs::canonicalize(parent).ok()?;
-            if canonical_parent.starts_with(&canonical_base) {
-                return Some(joined);
-            }
-        } else {
-            // Parent doesn't exist yet - validate the path components are safe
-            // (already checked above for ParentDir/RootDir/Prefix)
-            return Some(joined);
+    // For non-existent targets (writes): the nearest folder that exists must
+    // be inside the base too - a symlink there could point anywhere.
+    let mut probe = joined.parent();
+    while let Some(p) = probe {
+        if p.exists() {
+            let canonical_parent = std::fs::canonicalize(p).ok()?;
+            return canonical_parent.starts_with(&canonical_base).then_some(joined);
         }
+        probe = p.parent();
     }
     None
 }
 
-/// Turn a display name into a directory-safe id. Returns None for anything that
-/// would be empty, hidden, or resolve to `.` / `..` (which made
-/// `./servers/<id>` the servers root or the manager's own directory).
 pub fn sanitize_server_id(name: &str) -> Option<String> {
     let id: String = name
         .trim()
@@ -4135,24 +4198,35 @@ pub fn sanitize_server_id(name: &str) -> Option<String> {
 }
 
 pub fn hash_password(password: &str) -> String {
-    use pbkdf2::pbkdf2;
-    use sha2::Sha256;
-    use hmac::Hmac;
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    let mut raw = [0u8; 16];
+    getrandom::getrandom(&mut raw).expect("OS randomness unavailable");
+    let salt = SaltString::encode_b64(&raw).expect("16-byte salt");
+    argon2::Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .expect("argon2 hashing")
+}
 
-    let mut salt = [0u8; 16];
-    getrandom::getrandom(&mut salt).unwrap();
-    let mut hash = [0u8; 32];
-    pbkdf2::<Hmac<Sha256>>(password.as_bytes(), &salt, 100_000, &mut hash);
+/// Stored in an older format (PBKDF2 or plain): replace at the next sign-in.
+pub fn password_needs_upgrade(stored: &str) -> bool {
+    !stored.starts_with("$argon2id$")
+}
 
-    format!("pbkdf2:100000:{}:{}",
-        hex_encode(&salt),
-        hex_encode(&hash))
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2") {
+        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        return PasswordHash::new(stored)
+            .map(|h| argon2::Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+            .unwrap_or(false);
+    }
     let parts: Vec<&str> = stored.split(':').collect();
     if parts.len() != 4 || parts[0] != "pbkdf2" {
-        return password == stored;
+        return same_bytes(password.as_bytes(), stored.as_bytes());
     }
     let rounds: u32 = parts[1].parse().unwrap_or(100_000);
     let salt = hex_decode(parts[2]);
@@ -4161,7 +4235,7 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     let mut hash = vec![0u8; expected_hash.len()];
     pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha256>>(password.as_bytes(), &salt, rounds, &mut hash);
 
-    hash == expected_hash
+    same_bytes(&hash, &expected_hash)
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -4274,8 +4348,8 @@ fn bootstrap_users() -> HashMap<String, User> {
         }
         println!("==================== INITIAL ADMIN ====================");
         println!("  username: admin");
-        println!("  password: {}", password);
-        println!("  Change it after first login, then delete {}", INITIAL_PASSWORD_FILE);
+        println!("  password: in {} (readable only by this account)", INITIAL_PASSWORD_FILE);
+        println!("  Change it after first login, then delete that file");
         println!("========================================================");
     }
     users
@@ -4480,7 +4554,7 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
         return Err((400, "Invalid startup target".to_string()));
     }
 
-    let mem = if memory.is_empty() { "2G".to_string() } else { memory.clone() };
+    let mem = if valid_memory(&memory) { memory.clone() } else { "2G".to_string() };
 
     // Build a real argv. Nothing is handed to a shell, so no config value can
     // inject shell syntax - a hostile string can at worst fail to exec.
@@ -5112,10 +5186,10 @@ async fn main() -> std::io::Result<()> {
                         (|| -> Result<(), String> {
                     let file = std::fs::File::create(&backup_path).map_err(|e| e.to_string())?;
                     let mut zip = zip::ZipWriter::new(file);
-                    let options = zip::write::FileOptions::default()
+                    let options = zip::write::SimpleFileOptions::default()
                         .compression_method(zip::CompressionMethod::Deflated);
 
-                    fn walk_dir(zip: &mut zip::ZipWriter<std::fs::File>, base: &std::path::Path, current: &std::path::Path, options: zip::write::FileOptions) -> Result<(), String> {
+                    fn walk_dir(zip: &mut zip::ZipWriter<std::fs::File>, base: &std::path::Path, current: &std::path::Path, options: zip::write::SimpleFileOptions) -> Result<(), String> {
                         for entry in std::fs::read_dir(current).map_err(|e| e.to_string())? {
                             let entry = entry.map_err(|e| e.to_string())?;
                             let path = entry.path();
@@ -5227,7 +5301,6 @@ async fn main() -> std::io::Result<()> {
                         .into()
                     }),
             )
-            .wrap(Cors::permissive())
             .wrap(from_fn(auth_middleware))
             .wrap(from_fn(activity_middleware))
             .route("/", web::get().to(index))
@@ -5712,9 +5785,13 @@ async fn set_own_password(req: HttpRequest, body: web::Json<serde_json::Value>) 
     let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
     match users.get_mut(&username) {
         Some(u) => {
+            // 400, not 401: a wrong *current* password must not look like "signed out"
             if !verify_password(&old, &u.password_hash) {
-                // 400, not 401: a wrong *current* password must not look like "signed out"
                 return HttpResponse::BadRequest().json(json!({"error": "Current password is incorrect"}));
+            }
+            // with 2FA on, a stolen session alone can't change the password
+            if let Err(msg) = twofa::check_login(&username, body.get("code").and_then(|v| v.as_str())) {
+                return HttpResponse::BadRequest().json(json!({"error": msg, "need_otp": true}));
             }
             u.password_hash = hash_password(&new);
             persist_users(&users);
@@ -6573,7 +6650,7 @@ fn download_and_install_manager(release: &ManagerRelease) -> Result<String, Stri
     let mut found: Option<std::path::PathBuf> = None;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| format!("Zip error: {}", e))?.to_string();
         if entry.is_dir() || name.ends_with('/') {
             continue;
         }
@@ -6675,6 +6752,7 @@ async fn console_line(state: &web::Data<AppState>, server_id: &str, line: &str) 
     };
     let Some(mut stdin) = stdin_handle else { return false };
     use tokio::io::AsyncWriteExt;
+    let line: String = line.chars().filter(|c| !c.is_control()).collect();
     let ok = stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok();
     let _ = stdin.flush().await;
     let mut servers = state.servers.write().unwrap_or_else(|e| e.into_inner());
@@ -7136,7 +7214,7 @@ fn zip_server_dir(
             continue;
         }
         let rel = if prefix.is_empty() { name.clone() } else { format!("{}/{}", prefix, name) };
-        let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         if path.is_dir() {
             let _ = zip.add_directory(format!("{}/", rel), options);
             zip_server_dir(zip, &path, &rel, progress_files, progress_bytes)?;
@@ -7235,7 +7313,7 @@ async fn create_export_job(data: web::Data<AppState>, req: web::Json<serde_json:
             for (id, dir) in &found_clone {
                 let prefix = if multi { id.as_str() } else { "" };
                 if multi {
-                    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+                    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
                     let _ = zip.add_directory(format!("{}/", id), options);
                 }
                 zip_server_dir(&mut zip, dir, prefix, &progress_files, &progress_bytes)?;
@@ -7394,7 +7472,12 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
         let mut buf = Vec::new();
         while let Some(chunk) = field.next().await {
             match chunk {
-                Ok(bytes) => buf.extend_from_slice(&bytes),
+                Ok(bytes) => {
+                    if buf.len() + bytes.len() > MAX_IMPORT_BYTES {
+                        return HttpResponse::PayloadTooLarge().json(json!({"error": "The archive is over 2 GB"}));
+                    }
+                    buf.extend_from_slice(&bytes)
+                }
                 Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
             }
         }
@@ -7405,7 +7488,7 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
             let val = String::from_utf8_lossy(&buf).to_string();
             match field_name.as_str() {
                 "name" => name = val.trim().to_string(),
-                "memory" => memory = val.trim().to_string(),
+                "memory" if valid_memory(val.trim()) => memory = val.trim().to_string(),
                 _ => {}
             }
         }
@@ -7454,14 +7537,14 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
     let mut root_prefix = String::new();
     if !archive.is_empty() {
         let top = archive.by_index(0).ok().and_then(|f| {
-            let n = f.name().to_string();
+            let n = f.name().map(|n| n.to_string()).unwrap_or_default();
             let t = n.split('/').next().unwrap_or("").to_string();
             if t.is_empty() || t == n { None } else { Some(t) }
         });
         if let Some(top) = top {
             let prefix = format!("{}/", top);
             let all_have = (0..archive.len()).all(|i| {
-                archive.by_index(i).map(|f| f.name().starts_with(&prefix)).unwrap_or(false)
+                archive.by_index(i).map(|f| f.name().map(|n| n.starts_with(&prefix)).unwrap_or(false)).unwrap_or(false)
             });
             if all_have {
                 root_prefix = prefix;
@@ -7633,46 +7716,23 @@ async fn extract_zip(data: web::Data<AppState>, path: web::Path<String>, req: we
         return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
     }
     let server_id = path.into_inner();
-    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = servers.get(&server_id) {
-        let dir = s.directory.clone();
-        drop(servers);
-        let filename = req.get("filename").and_then(|v| v.as_str()).unwrap_or("modpack.zip");
-        let zip_path = dir.join(filename);
-        if !zip_path.exists() {
+    let dir = data.servers.read().unwrap_or_else(|e| e.into_inner()).get(&server_id).map(|s| s.directory.clone());
+    if let Some(dir) = dir {
+        let filename = req.get("filename").and_then(|v| v.as_str()).unwrap_or("modpack.zip").to_string();
+        let Some(zip_path) = safe_resolve_path(&dir, &filename).filter(|p| p.is_file()) else {
             return HttpResponse::NotFound().json(json!({"error": "Zip file not found"}));
-        }
-        // Extract
-        let file = match std::fs::File::open(&zip_path) {
-            Ok(f) => f,
-            Err(e) => return HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
         };
-        let mut archive = match zip::ZipArchive::new(file) {
-            Ok(a) => a,
-            Err(e) => return HttpResponse::InternalServerError().json(json!({"error": format!("Invalid zip: {}", e)})),
-        };
-        for i in 0..archive.len() {
-            let mut file = match archive.by_index(i) {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-            let Some(rel) = file.enclosed_name() else { continue };
-            let outpath = dir.join(rel);
-            if !outpath.starts_with(dir.as_path()) {
-                continue;
-            }
-            if file.is_dir() {
-                let _ = std::fs::create_dir_all(&outpath);
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let mut outfile = match std::fs::File::create(&outpath) {
-                    Ok(f) => f,
-                    Err(_) => continue,
-                };
-                let _ = std::io::copy(&mut file, &mut outfile);
-            }
+        let dest = dir.to_string_lossy().to_string();
+        let res = web::block(move || {
+            lower_this_thread_priority();
+            let f = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;
+            extract_zip_from(std::io::BufReader::new(f), &dest)
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return HttpResponse::BadRequest().json(json!({"error": e})),
+            Err(_) => return HttpResponse::InternalServerError().json(json!({"error": "Request failed"})),
         }
         // Try to find a start.sh or create one
         let start_sh = dir.join("start.sh");
@@ -7682,7 +7742,9 @@ async fn extract_zip(data: web::Data<AppState>, path: web::Path<String>, req: we
                 .and_then(|entries| entries.filter_map(|e| e.ok()).find(|e| {
                     e.path().extension().map(|x| x == "jar").unwrap_or(false)
                 }))
-                .map(|e| e.file_name().to_string_lossy().to_string());
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                // the name goes into a shell script: plain file names only
+                .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c)));
             if let Some(jar_name) = jar {
                 let script = format!("#!/bin/bash\ncd $(dirname $0)\nexec java -Xmx2G -Xms2G -jar '{}' nogui\n", jar_name);
                 let _ = std::fs::write(&start_sh, &script);
@@ -7761,6 +7823,9 @@ async fn change_password(data: web::Data<AppState>, req: web::Json<serde_json::V
             if !verify_password(&old_password, &user.password_hash) {
                 return HttpResponse::BadRequest().json(json!({"error": "Current password is incorrect"}));
             }
+            if let Err(msg) = twofa::check_login(&username, req.get("code").and_then(|v| v.as_str())) {
+                return HttpResponse::BadRequest().json(json!({"error": msg, "need_otp": true}));
+            }
             user.password_hash = hash_password(&new_password);
             persist_users(&users);
             drop(users);
@@ -7777,7 +7842,18 @@ async fn send_server_command(data: web::Data<AppState>, path: web::Path<String>,
         return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
     }
     let server_id = path.into_inner();
-    let cmd = body.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // one request is one command: line breaks would send several
+    let cmd: String = body
+        .get("cmd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .take(4000)
+        .collect::<String>()
+        .trim()
+        .to_string();
     if cmd.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "No command provided"}));
     }
@@ -8384,6 +8460,11 @@ async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>
     }
     let server_id = path.into_inner();
     let caller_is_admin = is_admin(&http_req);
+    if let Some(m) = req.get("memory").and_then(|v| v.as_str()) {
+        if !valid_memory(m) {
+            return HttpResponse::BadRequest().json(json!({"error": "Memory must look like 4G or 4096M"}));
+        }
+    }
     let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
     match servers.get_mut(&server_id) {
         Some(s) => {
@@ -8822,11 +8903,11 @@ async fn create_backup(data: web::Data<AppState>, path: web::Path<String>, http_
             let result = (|| -> Result<(), String> {
                 let file = std::fs::File::create(&backup_path).map_err(|e| e.to_string())?;
                 let mut zip = zip::ZipWriter::new(file);
-                let options = zip::write::FileOptions::default()
+                let options = zip::write::SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Deflated);
 
                 // Walk directory and add files
-                fn walk_dir(zip: &mut zip::ZipWriter<std::fs::File>, base: &std::path::Path, current: &std::path::Path, options: zip::write::FileOptions) -> Result<(), String> {
+                fn walk_dir(zip: &mut zip::ZipWriter<std::fs::File>, base: &std::path::Path, current: &std::path::Path, options: zip::write::SimpleFileOptions) -> Result<(), String> {
                     for entry in std::fs::read_dir(current).map_err(|e| e.to_string())? {
                         let entry = entry.map_err(|e| e.to_string())?;
                         let path = entry.path();
@@ -9360,6 +9441,62 @@ async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_values_are_strict() {
+        for ok in ["2G", "10g", "4096M", "512m"] {
+            assert!(valid_memory(ok), "{}", ok);
+        }
+        for bad in ["", "G", "2", "2G; rm -rf /", "2G -XX:+X", "1234567G", "2T", "-2G"] {
+            assert!(!valid_memory(bad), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn writes_cannot_escape_through_a_symlink() {
+        let base = std::env::temp_dir().join(format!("msm-sym-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("msm-out-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&base);
+        let _ = std::fs::create_dir_all(&outside);
+        let _ = std::os::unix::fs::symlink(&outside, base.join("link"));
+        assert!(safe_resolve_path(&base, "link/new/dir/file.txt").is_none());
+        assert!(safe_resolve_path(&base, "link/file.txt").is_none());
+        assert!(safe_resolve_path(&base, "fresh/dir/file.txt").is_some());
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn argon2_passwords_and_upgrade() {
+        let h = hash_password("correct horse");
+        assert!(h.starts_with("$argon2id$"));
+        assert!(verify_password("correct horse", &h));
+        assert!(!verify_password("wrong", &h));
+        assert!(!password_needs_upgrade(&h));
+        // an old PBKDF2 hash still works and is marked for upgrade
+        let mut salt = [7u8; 16];
+        salt[0] = 1;
+        let mut out = [0u8; 32];
+        pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha256>>(b"old pass", &salt, 1000, &mut out);
+        let old = format!("pbkdf2:1000:{}:{}", hex_encode(&salt), hex_encode(&out));
+        assert!(verify_password("old pass", &old));
+        assert!(!verify_password("nope", &old));
+        assert!(password_needs_upgrade(&old));
+    }
+
+    #[test]
+    fn zip_extract_refuses_escapes() {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("../evil.txt", o).unwrap();
+        z.write_all(b"x").unwrap();
+        let bytes = z.finish().unwrap().into_inner();
+        let d = std::env::temp_dir().join(format!("msm-zip-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        assert!(extract_zip_safely(&bytes, &d.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
     use std::path::Path;
 
     #[test]

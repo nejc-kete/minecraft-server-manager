@@ -57,6 +57,7 @@
       '<div><label class="l" for="pwRep">Repeat new password</label>' + pw('pwRep', 'new-password') + '</div></div>' +
       '<div class="bar" id="pwBar"><span></span><span></span><span></span><span></span></div>' +
       '<div class="meta"><span id="pwStr">At least ' + MIN + ' characters</span><span id="pwMatch"></span></div>' +
+      '<div id="pwCodeWrap" style="display:none;margin-top:.6rem"><label class="l" for="pwCode">Authenticator code</label><div class="in" style="width:150px"><input id="pwCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" style="letter-spacing:.2em;text-align:center"></div></div>' +
       '<button class="btn btn-primary" id="pwGo" type="button" style="margin-top:1rem" disabled>Change password</button><div class="msg" id="pwMsg"></div>' +
     '</div>' +
     '<div class="card"><h3>Two-factor login</h3>' +
@@ -68,7 +69,7 @@
         '<div style="margin-bottom:.35rem">2. Type the 6-digit code it shows.</div>' +
         '<div class="row" style="gap:.5rem"><div class="in" style="width:150px"><input id="tfCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" style="letter-spacing:.2em;text-align:center"></div><button class="btn btn-primary" id="tfConfirm" type="button">Confirm</button><button class="ib" id="tfCancel" type="button">Cancel</button></div></div></div>' +
       '</div>' +
-      '<div id="tfOffBox" style="display:none;margin-top:.9rem"><div class="row" style="gap:.5rem"><span class="mut">Enter a current code to turn it off:</span><div class="in" style="width:150px"><input id="tfOffCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" style="letter-spacing:.2em;text-align:center"></div><button class="ib" id="tfOffGo" type="button" style="color:var(--accent-red)">Turn off</button></div></div>' +
+      '<div id="tfOffBox" style="display:none;margin-top:.9rem"><div class="row" style="gap:.5rem"><span class="mut">Your password and a current code turn it off:</span><div class="in" style="width:190px"><input type="password" id="tfOffPw" autocomplete="current-password" placeholder="Password"></div><div class="in" style="width:150px"><input id="tfOffCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" style="letter-spacing:.2em;text-align:center"></div><button class="ib" id="tfOffGo" type="button" style="color:var(--accent-red)">Turn off</button></div></div>' +
       '<div class="msg" id="tfMsg"></div>' +
     '</div>';
   oldWrap.style.display = 'none';
@@ -158,13 +159,14 @@
   $('pwGo').addEventListener('click', async function () {
     var b = this; b.disabled = true;
     try {
-      var r = await apiFetch('/settings/profile/password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ old_password: $('pwOld').value, new_password: $('pwNew').value }) });
+      var r = await apiFetch('/settings/profile/password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ old_password: $('pwOld').value, new_password: $('pwNew').value, code: $('pwCode').value.replace(/\D/g, '') }) });
       var d = {}; try { d = await r.json(); } catch (e) {}
       if (r.ok) {
-        ['pwOld', 'pwNew', 'pwRep'].forEach(function (id) { $(id).value = ''; $(id).type = 'password'; });
+        ['pwOld', 'pwNew', 'pwRep'].forEach(function (id) { $(id).value = ''; $(id).type = 'password'; }); $('pwCode').value = '';
         check(); msg('pwMsg', d.message || 'Password changed. Use the new one next time you sign in.', 'ok');
       } else {
-        msg('pwMsg', (r.status === 401 || /incorrect/i.test(d.error || '')) ? 'The current password is wrong' : "Couldn't change it: " + (d.error || 'HTTP ' + r.status), 'bad');
+        if (d.need_otp) { $('pwCodeWrap').style.display = ''; $('pwCode').focus(); }
+        msg('pwMsg', d.need_otp ? d.error : (r.status === 401 || /incorrect/i.test(d.error || '')) ? 'The current password is wrong' : "Couldn't change it: " + (d.error || 'HTTP ' + r.status), 'bad');
         if (r.status === 401 || /incorrect/i.test(d.error || '')) $('pwOld').focus();
         check();
       }
@@ -174,7 +176,7 @@
 
   // ---- two-factor login
   function tfFmt(el) { el.addEventListener('input', function () { var d = el.value.replace(/\D/g, '').slice(0, 6); el.value = d.length > 3 ? d.slice(0, 3) + ' ' + d.slice(3) : d; }); }
-  tfFmt($('tfCode')); tfFmt($('tfOffCode'));
+  tfFmt($('tfCode')); tfFmt($('tfOffCode')); tfFmt($('pwCode'));
   async function tfApi(path, body) {
     var r = await fetch('/settings/profile/2fa' + path, { method: body ? 'POST' : 'GET', headers: { 'Authorization': 'Bearer ' + ((function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } })()), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     var d = {}; try { d = await r.json(); } catch (e) {}
@@ -186,6 +188,8 @@
     s.textContent = on ? 'On · signing in asks for a code from your authenticator app' : 'Off · only your password protects this account';
     $('tfOn').style.display = on ? 'none' : ''; $('tfOff').style.display = on ? '' : 'none';
     $('tfSetup').style.display = 'none'; $('tfOffBox').style.display = 'none';
+    // with 2FA on, changing the password also needs a current code
+    $('pwCodeWrap').style.display = on ? '' : 'none';
   }
   async function tfLoad() { try { tfShow((await tfApi('')).enabled); } catch (e) { $('tfState').textContent = "Couldn't load: " + e.message; } }
   function loadQrLib() {
@@ -213,9 +217,9 @@
   }
   $('tfConfirm').addEventListener('click', tfConfirm);
   $('tfCode').addEventListener('keydown', function (e) { if (e.key === 'Enter') tfConfirm(); });
-  $('tfOff').addEventListener('click', function () { $('tfOffBox').style.display = $('tfOffBox').style.display === 'none' ? '' : 'none'; $('tfOffCode').focus(); });
+  $('tfOff').addEventListener('click', function () { $('tfOffBox').style.display = $('tfOffBox').style.display === 'none' ? '' : 'none'; $('tfOffPw').focus(); });
   async function tfOff() {
-    try { await tfApi('/disable', { code: $('tfOffCode').value.replace(/\D/g, '') }); tfShow(false); msg('tfMsg', 'Two-factor login is off', 'ok'); }
+    try { await tfApi('/disable', { password: $('tfOffPw').value, code: $('tfOffCode').value.replace(/\D/g, '') }); $('tfOffPw').value = ''; $('tfOffCode').value = ''; tfShow(false); msg('tfMsg', 'Two-factor login is off', 'ok'); }
     catch (e) { msg('tfMsg', e.message, 'bad'); }
   }
   $('tfOffGo').addEventListener('click', tfOff);

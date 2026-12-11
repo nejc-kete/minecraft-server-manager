@@ -158,7 +158,7 @@ const ZIP_LIMIT: u64 = 1024 * 1024 * 1024;
 pub fn zip_selection(base: &Path, rels: &[String]) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut total: u64 = 0;
     let mut added = false;
     for rel in rels.iter().take(500) {

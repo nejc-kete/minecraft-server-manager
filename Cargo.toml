@@ -1,14 +1,13 @@
 [package]
 name = "mc-web-manager"
-version = "0.0.96"
+version = "0.0.97"
 edition = "2021"
 license-file = "LICENSE"
 description = "Web manager for Minecraft servers: multi-user, CurseForge, lifecycle automation"
 
 [dependencies]
-actix-web = "4"
-actix-cors = "0.7"
-actix-files = "0.6"
+actix-web = { version = "4", default-features = false, features = ["macros", "cookies", "compress-gzip", "compress-brotli", "compress-zstd", "unicode", "compat"] }
+actix-files = "0.7"
 actix-multipart = "0.6"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -19,13 +18,14 @@ chrono = "0.4"
 ureq = "2"
 base64 = "0.21"
 flate2 = "1"
-zip = "0.6"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 pbkdf2 = "0.11"
 sha2 = "0.10"
 getrandom = "0.2"
 hmac = "0.12"
 sha1 = "0.10"
 chrono-tz = "0.10"
+argon2 = "0.5"
 libc = "0.2"
 
 [dev-dependencies]

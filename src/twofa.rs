@@ -232,6 +232,18 @@ pub async fn disable_2fa(req: HttpRequest, body: web::Json<serde_json::Value>) -
         return HttpResponse::Unauthorized().json(json!({"error": "Sign in first"}));
     };
     let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // the password as well as a code: a stolen session alone can't turn 2FA off
+    let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stored = req
+        .app_data::<web::Data<AppState>>()
+        .and_then(|st| st.users.lock().unwrap_or_else(|e| e.into_inner()).get(&username).map(|u| u.password_hash.clone()));
+    let Some(stored) = stored else {
+        return HttpResponse::NotFound().json(json!({"error": "User not found"}));
+    };
+    let ok = web::block(move || verify_password(&password, &stored)).await.unwrap_or(false);
+    if !ok {
+        return HttpResponse::BadRequest().json(json!({"error": "Your password is wrong"}));
+    }
     let _g = TOTP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut db = load();
     let key = username.to_lowercase();
