@@ -4218,15 +4218,32 @@ pub fn sanitize_server_id(name: &str) -> Option<String> {
     Some(id)
 }
 
+/// Argon2id uses about 19 MB per check by design. Run one check at a time,
+/// so a burst of sign-in attempts can't add up, and give the memory back to
+/// the system afterwards (glibc would otherwise keep it for later).
+static ARGON2_GATE: Mutex<()> = Mutex::new(());
+
+fn with_argon2<T>(f: impl FnOnce() -> T) -> T {
+    let _one_at_a_time = ARGON2_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let out = f();
+    // SAFETY: malloc_trim only releases free memory back to the system.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    out
+}
+
 pub fn hash_password(password: &str) -> String {
     use argon2::password_hash::{PasswordHasher, SaltString};
     let mut raw = [0u8; 16];
     getrandom::getrandom(&mut raw).expect("OS randomness unavailable");
     let salt = SaltString::encode_b64(&raw).expect("16-byte salt");
-    argon2::Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map(|h| h.to_string())
-        .expect("argon2 hashing")
+    with_argon2(|| {
+        argon2::Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|h| h.to_string())
+            .expect("argon2 hashing")
+    })
 }
 
 /// Stored in an older format (PBKDF2 or plain): replace at the next sign-in.
@@ -4242,7 +4259,7 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
         use argon2::password_hash::{PasswordHash, PasswordVerifier};
         return PasswordHash::new(stored)
-            .map(|h| argon2::Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+            .map(|h| with_argon2(|| argon2::Argon2::default().verify_password(password.as_bytes(), &h).is_ok()))
             .unwrap_or(false);
     }
     let parts: Vec<&str> = stored.split(':').collect();
@@ -4960,6 +4977,14 @@ async fn get_system_stats(_data: web::Data<AppState>) -> impl Responder {
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
+    // Hand big blocks (such as the ~19 MB of an Argon2id password check) back
+    // to the system when they are freed. glibc otherwise raises this limit
+    // after the first big block and keeps the memory for good. Only this
+    // process: the Minecraft servers it starts keep the default.
+    // SAFETY: mallopt only changes allocator settings; called first thing at startup.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
     let port: u16 = std::env::var("PORT")
         .unwrap_or_else(|_| "8081".to_string())
         .parse()
@@ -5365,8 +5390,6 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/logs/config", web::get().to(get_logs_config))
             .route("/servers/{id}/logs/config", web::post().to(set_logs_config))
             // Server config
-            .route("/servers/{id}/config/props", web::get().to(get_server_config))
-            .route("/servers/{id}/config/props", web::post().to(save_server_config))
             .route("/servers/{id}/files", web::get().to(list_server_files))
             .route("/servers/{id}/schedule", web::get().to(get_server_schedule))
             // File management
@@ -5391,7 +5414,6 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/discord/test", web::post().to(test_discord_webhook))
             .route("/settings", web::get().to(get_settings))
             .route("/settings/api-key", web::post().to(set_api_key))
-            .route("/settings/password", web::post().to(change_password))
             .route("/logout", web::post().to(logout_user))
             .route("/settings/profile", web::get().to(get_profile))
             .route("/settings/profile", web::post().to(set_profile))
@@ -7861,40 +7883,6 @@ async fn set_api_key(
     HttpResponse::Ok().json(json!({"success": true, "message": "API key updated"}))
 }
 
-async fn change_password(data: web::Data<AppState>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
-    // Only the caller's own password. The username in the body is ignored: it
-    // let any logged-in user (even a viewer) probe other accounts' passwords.
-    let (username, _) = match current_user(&http_req) {
-        Some(u) => u,
-        None => return HttpResponse::Unauthorized().json(json!({"error": "Authentication required"})),
-    };
-    let old_password = req.get("old_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let new_password = req.get("new_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-
-    if let Some(resp) = twofa::password_too_short(&new_password) {
-        return resp;
-    }
-
-    let mut users = data.users.lock().unwrap_or_else(|e| e.into_inner());
-    match users.get_mut(&username) {
-        Some(user) => {
-            if !verify_password(&old_password, &user.password_hash) {
-                return HttpResponse::BadRequest().json(json!({"error": "Current password is incorrect"}));
-            }
-            if let Err(msg) = twofa::check_login(&username, req.get("code").and_then(|v| v.as_str())) {
-                return HttpResponse::BadRequest().json(json!({"error": msg, "need_otp": true}));
-            }
-            user.password_hash = hash_password(&new_password);
-            persist_users(&users);
-            drop(users);
-            // Match the other password endpoints: end every session for this user.
-            data.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
-            HttpResponse::Ok().json(json!({"success": true, "message": "Password changed"}))
-        }
-        None => HttpResponse::NotFound().json(json!({"error": "User not found"})),
-    }
-}
-
 async fn send_server_command(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
     if require_role(&http_req, "user").is_none() {
         return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
@@ -9406,93 +9394,6 @@ async fn upload_file(data: web::Data<AppState>, path: web::Path<String>, body: w
 
 // ============ Server Config (server.properties) ============
 
-async fn get_server_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
-    let server_id = path.into_inner();
-    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-    match servers.get(&server_id) {
-        Some(s) => {
-            let config_path = s.directory.join("server.properties");
-            match std::fs::read_to_string(&config_path) {
-                Ok(contents) => {
-                    let mut props = Vec::new();
-                    for line in contents.lines() {
-                        let line = line.trim();
-                        if line.is_empty() || line.starts_with('#') {
-                            continue;
-                        }
-                        if let Some(eq_pos) = line.find('=') {
-                            let key = line[..eq_pos].to_string();
-                            let value = line[eq_pos + 1..].to_string();
-                            props.push(json!({"key": key, "value": value}));
-                        }
-                    }
-                    HttpResponse::Ok().json(json!({"properties": props}))
-                }
-                Err(_) => HttpResponse::Ok().json(json!({"properties": []})),
-            }
-        }
-        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
-    }
-}
-
-#[derive(Deserialize)]
-struct ConfigSaveRequest {
-    properties: Vec<ConfigProp>,
-}
-
-#[derive(Deserialize)]
-struct ConfigProp {
-    key: String,
-    value: String,
-}
-
-async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<ConfigSaveRequest>, http_req: HttpRequest) -> impl Responder {
-    if let Some(resp) = deny_unless(&http_req, "user") {
-        return resp;
-    }
-    let server_id = path.into_inner();
-    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-    match servers.get(&server_id) {
-        Some(s) => {
-            let config_path = s.directory.join("server.properties");
-            // Read existing file to preserve comments and order
-            let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-            let lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
-            let mut new_lines = Vec::new();
-            let mut prop_map: std::collections::HashMap<String, String> = body.properties.iter()
-                .map(|p| (p.key.clone(), p.value.clone()))
-                .collect();
-            
-            for line in &lines {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    new_lines.push(line.clone());
-                    continue;
-                }
-                if let Some(eq_pos) = trimmed.find('=') {
-                    let key = trimmed[..eq_pos].to_string();
-                    if let Some(val) = prop_map.remove(&key) {
-                        new_lines.push(format!("{}={}", key, val));
-                    } else {
-                        new_lines.push(line.clone());
-                    }
-                } else {
-                    new_lines.push(line.clone());
-                }
-            }
-            // Add any new properties not in original
-            for (key, val) in prop_map {
-                new_lines.push(format!("{}={}", key, val));
-            }
-            
-            match std::fs::write(&config_path, new_lines.join("\n") + "\n") {
-                Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "Config saved"})),
-                Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
-            }
-        }
-        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
-    }
-}
 
 // Helper to save servers to disk
 
