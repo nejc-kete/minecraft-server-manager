@@ -106,24 +106,20 @@
     return d === 1 ? 'Yesterday' : d + ' days ago';
   }
 
-  // real memory (variables.txt for modpacks) and last time the server wrote its log, from msm-updater
+  // real memory (variables.txt for modpacks) and last time the server wrote its log, from the panel
   var ovP = null, ovT = 0;
-  // Panel 0.0.95+ answers this itself; older panels: the helper. The login is
+  // The panel answers this itself. The login is
   // the session cookie; a stored 'cookie' placeholder is never sent as a token.
-  function panelOrHelper(panelPath, helperPath, opts) {
+  function panelFetch(path, opts) {
     var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
     var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
-    var o = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h });
-    return fetch(panelPath, o).then(function (r) {
-      if (r.status !== 404) return r;
-      return fetch(helperPath, Object.assign({}, o, { headers: { Authorization: 'Bearer ' + (t === 'cookie' ? 'cookie' : t) } }));
-    });
+    return fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h }));
   }
   function overview() {
     if (ovP && Date.now() - ovT < 30000) return ovP;
     ovT = Date.now();
     var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
-    ovP = panelOrHelper('/servers-overview', '/__msm/api/servers-overview')
+    ovP = panelFetch('/servers-overview')
       .then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
     return ovP;
   }

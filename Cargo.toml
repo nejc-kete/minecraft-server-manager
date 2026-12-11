@@ -24,6 +24,8 @@ pbkdf2 = "0.11"
 sha2 = "0.10"
 getrandom = "0.2"
 hmac = "0.12"
+sha1 = "0.10"
+chrono-tz = "0.10"
 libc = "0.2"
 
 [dev-dependencies]

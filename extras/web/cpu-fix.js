@@ -1,22 +1,18 @@
 /* mc-web-manager UI add-on: show server CPU as a share of the whole machine.
  * The panel reports one CPU core = 100% and caps there, so a busy server always
- * reads "100%" on a 4-core box. msm-updater measures the real value; this swaps
+ * reads "100%" on a 4-core box. The panel measures the real value; this swaps
  * it into every /servers/<id>/stats answer the page asks for.
  */
 (function () {
   'use strict';
   if (typeof window.apiFetch !== 'function') return;
   var cache = null, cacheAt = 0, inflight = null;
-  // Panel 0.0.95+ answers this itself; older panels: the helper. The login is
+  // The panel answers this itself. The login is
   // the session cookie; a stored 'cookie' placeholder is never sent as a token.
-  function panelOrHelper(panelPath, helperPath, opts) {
+  function panelFetch(path, opts) {
     var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
     var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
-    var o = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h });
-    return fetch(panelPath, o).then(function (r) {
-      if (r.status !== 404) return r;
-      return fetch(helperPath, Object.assign({}, o, { headers: { Authorization: 'Bearer ' + (t === 'cookie' ? 'cookie' : t) } }));
-    });
+    return fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h }));
   }
 
   function getCpu() {
@@ -24,7 +20,7 @@
     if (inflight) return inflight;
     var tok = '';
     try { tok = localStorage.getItem('token') || ''; } catch (e) {}
-    inflight = panelOrHelper('/servers-cpu', '/__msm/api/cpu')
+    inflight = panelFetch('/servers-cpu')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d) { cache = d; cacheAt = Date.now(); } return d; })
       .catch(function () { return null; })

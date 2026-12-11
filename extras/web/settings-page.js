@@ -2,7 +2,7 @@
  * Panel card: version + "Up to date · checked X ago" + Check now, plain toggles,
  * update checks as a drop-down, safe updates (wait for empty servers, longest
  * wait, waiting status) on panels that support them. CurseForge card: masked key status,
- * Test key (msm-updater /__msm/api/cf-test), replace key. Text only, never HTML.
+ * Test key (/settings/api-key/test), replace key. Text only, never HTML.
  */
 (function () {
   'use strict';
@@ -231,7 +231,7 @@
   $('stTest').addEventListener('click', async function () {
     var b = this, out = $('stKeyTest'); b.disabled = true; out.className = 'mut'; out.textContent = '· testing…';
     try {
-      var r = await fetch('/__msm/api/cf-test', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
+      var r = await fetch('/settings/api-key/test', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
       var d = {}; try { d = await r.json(); } catch (e) {}
       out.className = d.ok ? 'ok' : 'bad'; out.textContent = '· ' + (d.message || d.error || 'HTTP ' + r.status);
     } catch (e) { out.className = 'bad'; out.textContent = "· Couldn't test"; }
@@ -252,7 +252,7 @@
   $('stNewKey').addEventListener('keydown', function (e) { if (e.key === 'Enter') saveKey(); });
   $('stNewKey').addEventListener('input', function () { $('stKeyMsg').textContent = ''; });
 
-  // ---- Memory cache card (msm-updater /__msm/api/cache)
+  // ---- Memory cache card (/settings/cache)
   function mb(b) { b = +b || 0; return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB'; }
   function agoSec(t) { return t ? ago(new Date(t * 1000).toISOString()) : ''; }
   var cmLoading = false, cmT = null;
@@ -269,20 +269,11 @@
     if (d.last_run) { m.className = 'saved mut'; m.textContent = 'Last freed ' + agoSec(d.last_run) + ' · ' + mb(d.last_freed) + (d.last_reason ? ' (' + d.last_reason + ')' : ''); }
     cmLoading = false;
   }
-  // Panel 0.0.94+ does this itself (/settings/cache); older panels use the helper.
-  var cmNative = null;
   async function cmApi(path, body) {
-    var o = { headers: { Authorization: 'Bearer ' + tok() } };
-    if (body) { o.method = 'POST'; o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
-    var r = null, d = {};
-    if (cmNative !== false) {
-      // apiFetch adds the panel's own login (the HttpOnly session cookie when
-      // the stored token is only the 'cookie' placeholder) - don't override it
-      var po = { method: o.method, body: o.body, headers: o.body ? { 'Content-Type': 'application/json' } : {} };
-      r = await apiFetch('/settings/' + path, po);
-      if (r.status === 404) { cmNative = false; r = null; } else cmNative = true;
-    }
-    if (!r) r = await fetch('/__msm/api/' + path, o);
+    // apiFetch adds the panel's own login (the HttpOnly session cookie when
+    // the stored token is only the 'cookie' placeholder) - don't override it
+    var po = body ? { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {};
+    var r = await apiFetch('/settings/' + path, po), d = {};
     try { d = await r.json(); } catch (e) {}
     if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
     return d;

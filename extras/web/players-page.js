@@ -3,7 +3,7 @@
  * Banned badges, on/off buttons for Op and Whitelist, Kick, ban with reason.
  * While the server runs, changes go through console commands (so Minecraft applies
  * them at once and stores real player IDs); while stopped, the panel edits the
- * files and msm-updater fills in missing IDs. Names are only inserted as text.
+ * files and the panel fills in missing IDs. Names are only inserted as text.
  */
 (function () {
   'use strict';
@@ -92,7 +92,7 @@
   async function load() {
     try {
       var rs = await Promise.all([
-        fetch('/__msm/api/players/' + encodeURIComponent(serverId), { headers: { Authorization: 'Bearer ' + tok() }, cache: 'no-store' }),
+        fetch('/servers/' + encodeURIComponent(serverId) + '/players/info', { headers: { Authorization: 'Bearer ' + tok() }, cache: 'no-store' }),
         apiFetch('/servers/' + serverId)
       ]);
       if (rs[1].ok) { var s = await rs[1].json(); st.running = s.status === 'Running'; }
@@ -217,7 +217,7 @@
         if (reason) body.reason = reason;
         r = await apiFetch('/servers/' + serverId + '/players', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (r.ok && action === 'add' && list !== 'banned_ips') {
-          var fx = await fetch('/__msm/api/players/' + encodeURIComponent(serverId) + '/fix-ids', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
+          var fx = await fetch('/servers/' + encodeURIComponent(serverId) + '/players/fix-ids', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
           var fd = fx.ok ? await fx.json() : null;
           if (fd && fd.unknown && fd.unknown.map(lc).indexOf(lc(name)) > -1) toast(name + ' has never joined, so their player ID is unknown. Add them while the server is running instead.', 'error');
         }
@@ -247,7 +247,7 @@
   }
   async function fixIds() {
     try {
-      var r = await fetch('/__msm/api/players/' + encodeURIComponent(serverId) + '/fix-ids', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
+      var r = await fetch('/servers/' + encodeURIComponent(serverId) + '/players/fix-ids', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
       var d = {}; try { d = await r.json(); } catch (e) {}
       if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
       toast('Fixed ' + d.fixed + (d.unknown && d.unknown.length ? ' · unknown: ' + d.unknown.join(', ') : ''), d.unknown && d.unknown.length ? 'error' : undefined);

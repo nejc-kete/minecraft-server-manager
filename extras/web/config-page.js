@@ -2,7 +2,7 @@
  * Flat sections (General, Memory and launch, Network, Game settings, Behaviour).
  * Panel fields still save through the panel's own /servers/<id>/config.
  * Game settings (server.properties) and modpack memory (variables.txt) save
- * through msm-updater at /__msm/api/props/<id>. All values go in as text, never HTML.
+ * through the panel at /servers/<id>/config/properties. All values go in as text, never HTML.
  */
 (function () {
   'use strict';
@@ -62,7 +62,7 @@
   function msm(path, opts) {
     opts = opts || {};
     opts.headers = Object.assign({ Authorization: 'Bearer ' + token() }, opts.headers || {});
-    return fetch('/__msm/api' + path, opts);
+    return fetch(path, opts);
   }
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -224,7 +224,7 @@
       var all = [];
       try { var ra = await apiFetch('/servers'); if (ra.ok) all = await ra.json(); } catch (e) {}
       var p = null;
-      if (isAdmin()) { try { var rp = await msm('/props/' + encodeURIComponent(serverId)); if (rp.ok) p = await rp.json(); } catch (e) {} }
+      if (isAdmin()) { try { var rp = await msm('/servers/' + encodeURIComponent(serverId) + '/config/properties'); if (rp.ok) p = await rp.json(); } catch (e) {} }
       data = { s: s, all: Array.isArray(all) ? all : [], p: p };
       render();
     } catch (e) {
@@ -268,7 +268,7 @@
       if (data.p) {
         var props = {};
         Array.prototype.forEach.call($('msmCfg').querySelectorAll('[id^="gp_"]'), function (i) { props[i.id.slice(3)] = i.type === 'checkbox' ? i.checked : i.value; });
-        var rp = await msm('/props/' + encodeURIComponent(serverId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ props: props, memory_gb: data.p.pack_memory_gb != null ? mem : null }) });
+        var rp = await msm('/servers/' + encodeURIComponent(serverId) + '/config/properties', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ props: props, memory_gb: data.p.pack_memory_gb != null ? mem : null }) });
         if (!rp.ok) { var e2 = {}; try { e2 = await rp.json(); } catch (e) {} window.msmToast("Server settings saved, but game settings didn't: " + (e2.error || 'HTTP ' + rp.status), 'error'); return; }
       }
       var running = /running/i.test(String(s.status || ''));

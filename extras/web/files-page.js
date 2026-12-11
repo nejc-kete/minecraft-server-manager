@@ -1,5 +1,5 @@
 /* mc-web-manager UI add-on: compact Files tab.
- * Rows with size and modified date (from msm-updater), clickable path, filter,
+ * Rows with size and modified date (from the panel), clickable path, filter,
  * sort, checkboxes with bulk download (zip) / delete, and a ⋯ menu per row
  * (edit, download, rename, extract, delete). Uploads, new folder and the editor
  * reuse the panel's own functions. Names are only ever inserted as text.
@@ -255,7 +255,7 @@
   async function zipDl(paths, name) {
     toast('Preparing ' + name + '…');
     try {
-      var r = await fetch('/__msm/api/files/' + encodeURIComponent(serverId) + '/zip', { method: 'POST', headers: { Authorization: 'Bearer ' + tok(), 'Content-Type': 'application/json' }, body: JSON.stringify({ paths: paths }) });
+      var r = await fetch('/servers/' + encodeURIComponent(serverId) + '/files/zip', { method: 'POST', headers: { Authorization: 'Bearer ' + tok(), 'Content-Type': 'application/json' }, body: JSON.stringify({ paths: paths }) });
       if (!r.ok) { var d = {}; try { d = await r.json(); } catch (e) {} throw new Error(d.error || 'HTTP ' + r.status); }
       var blob = await r.blob(), a = document.createElement('a');
       a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
@@ -266,7 +266,7 @@
     var name = window.prompt('New name for ' + f.name, f.name);
     if (!name || name === f.name) return;
     try {
-      var r = await fetch('/__msm/api/files/' + encodeURIComponent(serverId) + '/rename', { method: 'POST', headers: { Authorization: 'Bearer ' + tok(), 'Content-Type': 'application/json' }, body: JSON.stringify({ from: full, to: name.trim() }) });
+      var r = await fetch('/servers/' + encodeURIComponent(serverId) + '/files/rename', { method: 'POST', headers: { Authorization: 'Bearer ' + tok(), 'Content-Type': 'application/json' }, body: JSON.stringify({ from: full, to: name.trim() }) });
       var d = {}; try { d = await r.json(); } catch (e) {}
       if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
       toast('Renamed to ' + name.trim()); load();
@@ -352,7 +352,7 @@
   // ---- loading
   async function load() {
     try {
-      var r = await fetch('/__msm/api/files/' + encodeURIComponent(serverId) + (st.path ? '?path=' + encodeURIComponent(st.path) : ''), { headers: { Authorization: 'Bearer ' + tok() }, cache: 'no-store' });
+      var r = await fetch('/servers/' + encodeURIComponent(serverId) + '/files/list' + (st.path ? '?path=' + encodeURIComponent(st.path) : ''), { headers: { Authorization: 'Bearer ' + tok() }, cache: 'no-store' });
       if (r.ok) { st.files = (await r.json()).files || []; }
       else {
         // fall back to the panel's own list (no sizes/dates)

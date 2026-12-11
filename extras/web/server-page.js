@@ -134,21 +134,17 @@
   }
 
   var ovP = null, ovT = 0;
-  // Panel 0.0.95+ answers this itself; older panels: the helper. The login is
+  // The panel answers this itself. The login is
   // the session cookie; a stored 'cookie' placeholder is never sent as a token.
-  function panelOrHelper(panelPath, helperPath, opts) {
+  function panelFetch(path, opts) {
     var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
     var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
-    var o = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h });
-    return fetch(panelPath, o).then(function (r) {
-      if (r.status !== 404) return r;
-      return fetch(helperPath, Object.assign({}, o, { headers: { Authorization: 'Bearer ' + (t === 'cookie' ? 'cookie' : t) } }));
-    });
+    return fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h }));
   }
   function overview() {
     if (ovP && Date.now() - ovT < 30000) return ovP;
     ovT = Date.now();
-    ovP = panelOrHelper('/servers-overview', '/__msm/api/servers-overview')
+    ovP = panelFetch('/servers-overview')
       .then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
     return ovP;
   }
@@ -192,21 +188,12 @@
 
   // ---- server options (admins): stop when empty, Java flags, memory warning
   var opts = null, optsT = 0;
-  // Panel 0.0.94+ serves /servers/{id}/options itself; older panels use the helper.
-  var optNative = null;
   function optFetch(body) {
-    var o = { method: body ? 'POST' : 'GET',
-      headers: Object.assign({ Authorization: 'Bearer ' + tok() }, body ? { 'Content-Type': 'application/json' } : {}),
-      body: body ? JSON.stringify(body) : undefined };
-    var helper = function () { return fetch('/__msm/api/server-options/' + encodeURIComponent(serverId), o); };
-    if (optNative === false) return helper();
-    // apiFetch adds the panel's own login; the helper-style header would
-    // send the 'cookie' placeholder as a token and get the user signed out
-    var po = { method: o.method, body: o.body, headers: body ? { 'Content-Type': 'application/json' } : {} };
-    return apiFetch('/servers/' + encodeURIComponent(serverId) + '/options', po).then(function (r) {
-      if (r.status === 404) { optNative = false; return helper(); }
-      optNative = true; return r;
-    });
+    // apiFetch adds the panel's own login (the session cookie when the
+    // stored token is only the 'cookie' placeholder)
+    var po = { method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+      headers: body ? { 'Content-Type': 'application/json' } : {} };
+    return apiFetch('/servers/' + encodeURIComponent(serverId) + '/options', po);
   }
   function api(path, body) {
     return optFetch(body).then(function (r) {

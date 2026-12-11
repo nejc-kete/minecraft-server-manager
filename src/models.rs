@@ -53,6 +53,9 @@ pub struct User {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// 6-digit authenticator code, needed when the account has 2FA on
+    #[serde(default)]
+    pub otp: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

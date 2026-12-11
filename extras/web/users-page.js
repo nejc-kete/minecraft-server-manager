@@ -1,7 +1,5 @@
 /* mc-web-manager UI add-on: cleaner Settings → Users pane.
- * User rows with avatar letter, You / System tags; the msm-updater service account
- * is locked (no delete / role / password here) because auto-updates, backup labels,
- * log cleanup and the extra tabs depend on it. Add-user form with role cards and a
+ * User rows with avatar letter and a You tag. Add-user form with role cards and a
  * 10-character password minimum; inline password reset; styled delete confirm.
  * Names are only inserted as text.
  */
@@ -78,14 +76,14 @@
 
   async function getSystemUser() {
     if (systemUser !== null) return systemUser;
-    try { var r = await fetch('/__msm/api/system-user', { headers: { Authorization: 'Bearer ' + tok() } }); systemUser = r.ok ? ((await r.json()).username || '') : ''; }
-    catch (e) { systemUser = ''; }
+    // the panel runs its own background jobs now; there is no separate system account
+    systemUser = '';
     return systemUser;
   }
 
   async function load() {
     try {
-      var rs = await Promise.all([apiFetch('/settings/users'), getSystemUser(), fetch('/__msm/api/2fa', { headers: { Authorization: 'Bearer ' + tok() } }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })]);
+      var rs = await Promise.all([apiFetch('/settings/users'), getSystemUser(), fetch('/settings/profile/2fa', { headers: { Authorization: 'Bearer ' + tok() } }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })]);
       with2fa = (rs[2] && rs[2].users_with_2fa) || [];
       if (!rs[0].ok) { $('usList').innerHTML = '<div class="mut" style="padding:.6rem 0">Only admins can manage users.</div>'; return; }
       render(((await rs[0].json()).users) || []);
@@ -170,7 +168,7 @@
     var ok = await window.msmConfirm({ title: 'Turn off two-factor login for ' + name + '?', message: name + ' can then sign in with just their password, and can set up a new phone in Profile.', confirmText: 'Turn off 2FA', danger: true });
     if (!ok) return;
     try {
-      var r = await fetch('/__msm/api/2fa/reset/' + encodeURIComponent(name), { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
+      var r = await fetch('/settings/users/' + encodeURIComponent(name) + '/2fa/reset', { method: 'POST', headers: { Authorization: 'Bearer ' + tok() } });
       var d = {}; try { d = await r.json(); } catch (e) {}
       if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
       toast('Two-factor login turned off for ' + name); load();

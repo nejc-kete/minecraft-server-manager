@@ -176,7 +176,7 @@
   function tfFmt(el) { el.addEventListener('input', function () { var d = el.value.replace(/\D/g, '').slice(0, 6); el.value = d.length > 3 ? d.slice(0, 3) + ' ' + d.slice(3) : d; }); }
   tfFmt($('tfCode')); tfFmt($('tfOffCode'));
   async function tfApi(path, body) {
-    var r = await fetch('/__msm/api/2fa' + path, { method: body ? 'POST' : 'GET', headers: { 'Authorization': 'Bearer ' + ((function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } })()), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    var r = await fetch('/settings/profile/2fa' + path, { method: body ? 'POST' : 'GET', headers: { 'Authorization': 'Bearer ' + ((function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } })()), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     var d = {}; try { d = await r.json(); } catch (e) {}
     if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
     return d;

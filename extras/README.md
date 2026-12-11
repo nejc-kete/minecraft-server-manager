@@ -7,8 +7,13 @@ Installed by `scripts/install-extras.sh` (and automatically at the end of
 |---|---|---|
 | `nginx/` | HTTPS front end: security headers, login rate limit, page fixes, compression, loads the add-ons | `/etc/nginx/sites-available/mc-panel`, `/etc/nginx/conf.d/` |
 | `web/` | Browser add-ons (reworked tabs, settings, 2FA login step…) | `/var/www/msm-ui/` |
-| `msm-updater/` | Helper service on `127.0.0.1:8090`: scheduled modpack updates, 2FA, password rules, file/player info, process cleanup, free ports, `.sh` permissions | `/opt/msm-updater/` |
-| `system/` | Firewall rule: the panel's own port is reachable only from the machine | `/etc/mc-panel-firewall.nft` |
+| `system/` | Firewall rule for the panel's own port, service sandbox, country allow-list, automatic Linux updates | `/etc/mc-panel-firewall.nft`, `/etc/systemd/system/`, `/usr/local/sbin/` |
+
+Scheduled modpack updates, 2FA, password rules and the extras for the Files,
+Players, Config and Backup tabs are built into the panel (0.0.95 and newer).
+Running the installer on a machine that still has the old Python helper
+(`msm-updater`) moves its schedules, 2FA secrets and backup labels into the
+panel and removes it.
 
 Install or update:
 

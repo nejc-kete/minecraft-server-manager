@@ -428,7 +428,7 @@ fi
 # ============================================================
 EXTRAS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-extras.sh"
 if [ -f "$EXTRAS_SCRIPT" ] && [ -z "${MSM_SKIP_EXTRAS:-}" ]; then
-    log "Installing extras (HTTPS, add-ons, helper service)..."
+    log "Installing extras (HTTPS, add-ons, firewall, sandbox)..."
     bash "$EXTRAS_SCRIPT" || warn "Extras failed; the panel itself is installed. Retry: sudo bash $EXTRAS_SCRIPT"
     exit 0
 fi

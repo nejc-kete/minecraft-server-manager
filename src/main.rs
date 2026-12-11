@@ -1,4 +1,8 @@
 mod maintenance;
+mod internal;
+mod modpack_schedule;
+mod server_extras;
+mod twofa;
 mod os_updates;
 mod server_info;
 mod models;
@@ -3328,6 +3332,10 @@ pub async fn login_user(
 
     match found {
         Some((_, perm)) if password_ok => {
+            // second step: the authenticator code, when the account has 2FA on
+            if let Err(msg) = twofa::check_login(&payload.username, payload.otp.as_deref()) {
+                return HttpResponse::Unauthorized().json(json!({"error": msg, "need_otp": true}));
+            }
             let token = new_session_token();
             data.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), Session {
                 username: payload.username.clone(),
@@ -5030,6 +5038,11 @@ async fn main() -> std::io::Result<()> {
     maintenance::spawn_background(state.clone());
     // Restarts for Linux updates and per-server CPU readings
     os_updates::spawn_background(state.clone());
+    internal::init(&state, &bind_addr, port);
+    twofa::remove_legacy_user(&state);
+    modpack_schedule::migrate_from_helper();
+    modpack_schedule::spawn_scheduler(state.clone());
+    server_extras::spawn_background(state.clone());
     server_info::spawn_cpu_sampler(state.clone());
 
     // Auto-backup background task
@@ -5301,6 +5314,28 @@ async fn main() -> std::io::Result<()> {
             .route("/settings/os-updates", web::get().to(os_updates::get_os_updates))
             .route("/settings/os-updates", web::post().to(os_updates::set_os_updates))
             .route("/servers-overview", web::get().to(server_info::servers_overview))
+            // Files / Players / Config / Backup extras
+            .route("/servers/{id}/files/list", web::get().to(server_extras::files_list))
+            .route("/servers/{id}/files/rename", web::post().to(server_extras::files_rename))
+            .route("/servers/{id}/files/zip", web::post().to(server_extras::files_zip))
+            .route("/servers/{id}/players/info", web::get().to(server_extras::players_get))
+            .route("/servers/{id}/players/fix-ids", web::post().to(server_extras::players_fix_ids))
+            .route("/servers/{id}/config/properties", web::get().to(server_extras::props_get))
+            .route("/servers/{id}/config/properties", web::post().to(server_extras::props_set))
+            .route("/servers/{id}/backups/labels", web::get().to(server_extras::labels_get))
+            .route("/servers/{id}/backups/labels", web::post().to(server_extras::labels_set))
+            .route("/settings/api-key/test", web::post().to(server_extras::test_cf_key))
+            // scheduled modpack updates
+            .route("/servers/{id}/update/schedule", web::get().to(modpack_schedule::get_schedule))
+            .route("/servers/{id}/update/schedule", web::post().to(modpack_schedule::set_schedule))
+            .route("/servers/{id}/update/schedule/run", web::post().to(modpack_schedule::run_now))
+            .route("/servers/{id}/update/schedule/install/{file_id}", web::post().to(modpack_schedule::install_version))
+            // two-factor sign-in
+            .route("/settings/profile/2fa", web::get().to(twofa::get_2fa))
+            .route("/settings/profile/2fa/setup", web::post().to(twofa::setup_2fa))
+            .route("/settings/profile/2fa/enable", web::post().to(twofa::enable_2fa))
+            .route("/settings/profile/2fa/disable", web::post().to(twofa::disable_2fa))
+            .route("/settings/users/{username}/2fa/reset", web::post().to(twofa::reset_2fa))
             .route("/servers-cpu", web::get().to(server_info::servers_cpu))
             .route("/settings/manager/config", web::post().to(save_manager_config_handler))
             .route("/settings/manager/check", web::post().to(check_manager_update))
@@ -5667,8 +5702,8 @@ async fn set_own_password(req: HttpRequest, body: web::Json<serde_json::Value>) 
     };
     let old = body.get("old_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let new = body.get("new_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if new.is_empty() {
-        return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
+    if let Some(resp) = twofa::password_too_short(&new) {
+        return resp;
     }
     let state = match req.app_data::<web::Data<AppState>>() {
         Some(s) => s,
@@ -5678,7 +5713,8 @@ async fn set_own_password(req: HttpRequest, body: web::Json<serde_json::Value>) 
     match users.get_mut(&username) {
         Some(u) => {
             if !verify_password(&old, &u.password_hash) {
-                return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
+                // 400, not 401: a wrong *current* password must not look like "signed out"
+                return HttpResponse::BadRequest().json(json!({"error": "Current password is incorrect"}));
             }
             u.password_hash = hash_password(&new);
             persist_users(&users);
@@ -5799,6 +5835,9 @@ async fn create_user(req: HttpRequest, body: web::Json<serde_json::Value>) -> im
     if username.is_empty() || password.is_empty() {
         return HttpResponse::BadRequest().json(json!({"error": "Username and password are required"}));
     }
+    if let Some(resp) = twofa::password_too_short(&password) {
+        return resp;
+    }
     if !["admin", "user", "viewer"].contains(&perm.as_str()) {
         return HttpResponse::BadRequest().json(json!({"error": "Invalid role"}));
     }
@@ -5826,8 +5865,8 @@ async fn set_user_password(req: HttpRequest, path: web::Path<String>, body: web:
     }
     let username = path.into_inner();
     let new = body.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if new.is_empty() {
-        return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
+    if let Some(resp) = twofa::password_too_short(&new) {
+        return resp;
     }
     let state = match req.app_data::<web::Data<AppState>>() {
         Some(s) => s,
@@ -5898,6 +5937,7 @@ async fn delete_user(req: HttpRequest, path: web::Path<String>) -> impl Responde
         persist_users(&users);
         drop(users);
         state.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.username != username);
+        twofa::forget(&username);
         HttpResponse::Ok().json(json!({"success": true}))
     } else {
         HttpResponse::NotFound().json(json!({"error": "User not found"}))
@@ -7711,15 +7751,15 @@ async fn change_password(data: web::Data<AppState>, req: web::Json<serde_json::V
     let old_password = req.get("old_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let new_password = req.get("new_password").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
-    if new_password.is_empty() {
-        return HttpResponse::BadRequest().json(json!({"error": "New password cannot be empty"}));
+    if let Some(resp) = twofa::password_too_short(&new_password) {
+        return resp;
     }
 
     let mut users = data.users.lock().unwrap_or_else(|e| e.into_inner());
     match users.get_mut(&username) {
         Some(user) => {
             if !verify_password(&old_password, &user.password_hash) {
-                return HttpResponse::Unauthorized().json(json!({"error": "Current password is incorrect"}));
+                return HttpResponse::BadRequest().json(json!({"error": "Current password is incorrect"}));
             }
             user.password_hash = hash_password(&new_password);
             persist_users(&users);

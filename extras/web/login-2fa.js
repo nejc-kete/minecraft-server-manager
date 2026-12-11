@@ -1,5 +1,5 @@
 /* mc-web-manager UI add-on: two-factor step on the login page.
- * msm-updater answers /login with {need_otp:true} when the account has 2FA on;
+ * The panel answers /login with {need_otp:true} when the account has 2FA on;
  * this shows a 6-digit code box and sends the code with the next sign-in attempt.
  */
 (function () {

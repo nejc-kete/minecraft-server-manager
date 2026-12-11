@@ -1,14 +1,14 @@
 /* mc-web-manager UI add-on: installing a chosen modpack version (served by nginx).
  * Replaces the Update tab's "Install" buttons (installVersion) so that:
  *  - a themed confirm dialog is shown instead of the browser popup
- *  - the msm-updater service does the work server-side (survives page reloads):
+ *  - the panel does the work server-side (survives page reloads):
  *    backup, stop if running, install that version, re-apply server-pack fixes, start again
  *  - progress shows in a bottom-left card (step + elapsed time); click it for the big window
  */
 (function () {
   'use strict';
   if (typeof serverId === 'undefined' || typeof window.installVersion !== 'function') return;
-  var SID = serverId, API = '/__msm/api/schedule/' + encodeURIComponent(SID);
+  var SID = serverId, API = '/servers/' + encodeURIComponent(SID) + '/update/schedule';
 
   var css = document.createElement('style');
   css.textContent = [

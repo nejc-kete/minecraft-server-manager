@@ -1,6 +1,6 @@
 /* mc-web-manager UI add-on: modpack auto-update scheduler (served by nginx).
  * Replaces the server page's old "Auto-Update Check Schedule" box with a card that talks to
- * the msm-updater service (/__msm/api/schedule/<server>): interval as one field
+ * the panel (/servers/<server>/update/schedule): interval as one field
  * (e.g. 1d:00h:00m:00s), a start time of day, notify-or-install, safety options,
  * a live countdown to the next check, and history.
  */
@@ -8,7 +8,7 @@
   'use strict';
   if (typeof serverId === 'undefined' || !document.getElementById('section-update')) return;
   var SID = serverId;
-  var API = '/__msm/api/schedule/' + encodeURIComponent(SID);
+  var API = '/servers/' + encodeURIComponent(SID) + '/update/schedule';
 
   var css = document.createElement('style');
   css.textContent = [

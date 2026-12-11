@@ -3,7 +3,7 @@
  * backup names with labels (Manual / Before update / Before restore / Automatic),
  * download, and restore/delete through the styled confirm. "Back up now" asks
  * Minecraft to save the world first when the server is running.
- * Labels live in msm-updater (/__msm/api/backups/<id>/labels). Text only, never HTML.
+ * Labels live in the panel (/servers/<id>/backups/labels). Text only, never HTML.
  */
 (function () {
   'use strict';
@@ -149,14 +149,14 @@
 
   async function labelsGet() {
     try {
-      var r = await fetch('/__msm/api/backups/' + encodeURIComponent(serverId) + '/labels', { headers: { Authorization: 'Bearer ' + tok() } });
+      var r = await fetch('/servers/' + encodeURIComponent(serverId) + '/backups/labels', { headers: { Authorization: 'Bearer ' + tok() } });
       if (r.ok) st.labels = (await r.json()).labels || {};
     } catch (e) {}
   }
   function labelSet(name, label) {
     if (!name) return Promise.resolve();
     st.labels[name] = label;
-    return fetch('/__msm/api/backups/' + encodeURIComponent(serverId) + '/labels', {
+    return fetch('/servers/' + encodeURIComponent(serverId) + '/backups/labels', {
       method: 'POST', headers: { Authorization: 'Bearer ' + tok(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name, label: label })
     }).catch(function () {});

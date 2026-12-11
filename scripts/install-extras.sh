@@ -1,15 +1,17 @@
 #!/bin/bash
 #
 # Minepanel extras installer
-#   HTTPS front end (nginx), browser add-ons, helper service (scheduled
-#   modpack updates, 2FA, password rules, cleanup), firewall for the panel port.
+#   HTTPS front end (nginx), browser add-ons, firewall for the panel port,
+#   service sandbox, country allow-list and automatic Linux updates.
+#   (Scheduled modpack updates, 2FA and the rest are built into the panel.)
 #
 # Run after the panel itself is installed (scripts/install.sh):
 #   sudo bash scripts/install-extras.sh            install or update
 #   sudo bash scripts/install-extras.sh --uninstall
 #
-# Safe to run again: existing certificates, the helper's login and 2FA data
-# are kept; replaced config files are backed up first.
+# Safe to run again: existing certificates and 2FA data are kept; replaced
+# config files are backed up first. Moving off the old helper service
+# (msm-updater, Minepanel 0.0.94 and older) happens once, automatically.
 #
 set -euo pipefail
 
@@ -24,6 +26,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/extras"
 APP_USER="mcmanager"
 APP_DIR="/opt/mc-web-manager"
 WEB_DIR="/var/www/msm-ui"
+# the old helper service (Minepanel 0.0.94 and older); only removed now
 HELPER_DIR="/opt/msm-updater"
 HELPER_DATA="/var/lib/msm-updater"
 HELPER_CREDS="/etc/msm-updater/credentials.json"
@@ -60,20 +63,30 @@ if [ "${1:-}" = "--uninstall" ]; then
     [ -e /etc/nginx/sites-available/default ] && ln -sf /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
     systemctl daemon-reload
     nginx -t >/dev/null 2>&1 && systemctl reload nginx || true
-    log "Done. Kept: $SSL_DIR (certificates), $HELPER_DATA (2FA, schedules), $HELPER_CREDS."
+    log "Done. Kept: $SSL_DIR (certificates). 2FA and schedules stay in $APP_DIR."
     log "The panel is reachable again on http://<server>:$PANEL_PORT once you open that port."
     exit 0
 fi
 
 # ------------------------------------------------------------------ checks
-[ -d "$SRC/web" ] && [ -f "$SRC/msm-updater/updater.py" ] || err "extras/ folder not found next to scripts/ ($SRC)"
+[ -d "$SRC/web" ] && [ -d "$SRC/system" ] || err "extras/ folder not found next to scripts/ ($SRC)"
 systemctl cat mc-web-manager >/dev/null 2>&1 || err "The panel (mc-web-manager) is not installed. Run scripts/install.sh first."
 id "$APP_USER" >/dev/null 2>&1 || err "User $APP_USER not found. Run scripts/install.sh first."
+# sign-in with 2FA, schedules and the page extras need panel 0.0.95 or newer
+grep -qa "/settings/profile/2fa" "$APP_DIR/mc-web-manager" 2>/dev/null \
+    || err "This panel is too old for these extras. Update it first (Settings > Servers > Update, or scripts/install.sh)."
+HELPER_MOVE=0
+if [ -e /etc/systemd/system/msm-updater.service ] || [ -d "$HELPER_DIR" ] || [ -d "$HELPER_DATA" ]; then
+    HELPER_MOVE=1
+    # the panel must restart to take over 2FA and the schedules, which stops running servers
+    pgrep -u "$APP_USER" -x java >/dev/null \
+        && err "Stop your Minecraft servers first: moving off the old helper service restarts the panel."
+fi
 log "=== Minepanel extras installer ==="
 log "Panel port: $PANEL_PORT (will be reachable only through HTTPS)"
 
 # ------------------------------------------------------------------ 1. packages
-log "Installing packages (nginx, python3, nftables, openssl)..."
+log "Installing packages (nginx, nftables, openssl; python3 for the country list and update status scripts)..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq nginx python3 nftables openssl curl >/dev/null
@@ -188,112 +201,51 @@ elif command -v firewall-cmd >/dev/null 2>&1; then
     firewall-cmd -q --reload || true
 fi
 
-# ------------------------------------------------------------------ 6. helper service
-log "Installing the helper service..."
-install -d -m 755 "$HELPER_DIR"
-sed "s#http://127\.0\.0\.1:8081#http://127.0.0.1:$PANEL_PORT#" "$SRC/msm-updater/updater.py" > "$HELPER_DIR/updater.py"
-chmod 755 "$HELPER_DIR/updater.py"
-install -d -m 700 -o "$APP_USER" -g "$APP_USER" "$HELPER_DATA"
-install -d -m 755 /etc/msm-updater
-cp "$SRC/msm-updater/msm-updater.service" /etc/systemd/system/
-for unit in msm-updater mc-web-manager; do
+# ------------------------------------------------------------------ 6. panel service settings
+for unit in mc-web-manager; do
     mkdir -p "/etc/systemd/system/$unit.service.d"
     printf '[Service]\n# Fewer glibc malloc arenas: the same work with less memory held per thread.\nEnvironment=MALLOC_ARENA_MAX=2\n' \
         > "/etc/systemd/system/$unit.service.d/memory.conf"
-    # sandbox (the panel's version keeps sudo working for its own restart/start-on-boot)
+    # sandbox (keeps sudo working for the panel's own restart/start-on-boot)
     sed "s#/opt/mc-web-manager#$APP_DIR#g" "$SRC/system/$unit-hardening.conf" > "/etc/systemd/system/$unit.service.d/hardening.conf"
 done
-# the old separate .sh fixer is now part of the helper
+# leftovers of older versions
 systemctl disable --now msm-sh-exec 2>/dev/null || true
 rm -f /etc/systemd/system/msm-sh-exec.service /usr/local/bin/msm-sh-exec
+
+# ------------------------------------------------------------------ 7. move off the old helper service
+# Minepanel 0.0.94 and older ran schedules, 2FA and the page extras in a
+# separate Python service. The panel does all of it now: hand over its saved
+# schedules, backup labels and 2FA secrets, then remove it and its account.
+if [ "$HELPER_MOVE" = 1 ]; then
+    log "Moving schedules, 2FA and backup labels from the old helper service into the panel..."
+    systemctl disable --now msm-updater 2>/dev/null || true
+    backup "$HELPER_DATA/state.json" "$HELPER_DATA/totp.json" "$HELPER_CREDS"
+    if [ -s "$HELPER_DATA/state.json" ] && [ ! -e "$APP_DIR/modpack_schedule.json" ]; then
+        install -o "$APP_USER" -g "$APP_USER" -m 600 "$HELPER_DATA/state.json" "$APP_DIR/msm-updater-state.json"
+    fi
+    if [ -s "$HELPER_DATA/totp.json" ] && [ ! -e "$APP_DIR/totp.json" ]; then
+        install -o "$APP_USER" -g "$APP_USER" -m 600 "$HELPER_DATA/totp.json" "$APP_DIR/totp.json"
+    fi
+    OLD_USER="$(sed -n 's/.*"username": *"\([^"]*\)".*/\1/p' "$HELPER_CREDS" 2>/dev/null | head -1)"
+    if [ -n "$OLD_USER" ]; then   # the panel removes this account at its next start
+        printf '%s\n' "$OLD_USER" | install -o "$APP_USER" -g "$APP_USER" -m 600 /dev/stdin "$APP_DIR/legacy_system_user"
+    fi
+    rm -rf "$HELPER_DIR" "$HELPER_DATA" /etc/msm-updater \
+           /etc/systemd/system/msm-updater.service /etc/systemd/system/msm-updater.service.d
+fi
 systemctl daemon-reload
 
-# The helper signs in to the panel with its own admin account ("auto-updater").
-panel_login_ok() {   # credentials file works?
-    [ -s "$HELPER_CREDS" ] || return 1
-    python3 -I - "$HELPER_CREDS" "$PANEL_PORT" <<'PY' >/dev/null 2>&1
-import json, sys, urllib.request
-c = json.load(open(sys.argv[1]))
-r = urllib.request.Request('http://127.0.0.1:%s/login' % sys.argv[2], data=json.dumps({'username': c['username'], 'password': c['password']}).encode(), headers={'Content-Type': 'application/json'})
-sys.exit(0 if json.load(urllib.request.urlopen(r, timeout=10)).get('token') else 1)
-PY
-}
-if panel_login_ok; then
-    log "Keeping the helper's existing panel account."
-else
-    ADMIN_USER="${MSM_ADMIN_USER:-admin}"
-    ADMIN_PASS="${MSM_ADMIN_PASS:-}"
-    if [ -z "$ADMIN_PASS" ] && [ -s "$APP_DIR/initial_admin_password.txt" ]; then
-        ADMIN_PASS="$(tr -d '\r\n' < "$APP_DIR/initial_admin_password.txt")"
-    fi
-    if [ -z "$ADMIN_PASS" ] && [ -r /dev/tty ]; then
-        echo -n "Panel admin username [$ADMIN_USER]: " > /dev/tty; read -r u < /dev/tty || true; ADMIN_USER="${u:-$ADMIN_USER}"
-        echo -n "Password for $ADMIN_USER (not shown): " > /dev/tty; read -rs ADMIN_PASS < /dev/tty || true; echo > /dev/tty
-    fi
-    [ -n "$ADMIN_PASS" ] || err "Need a panel admin login to create the helper account. Run again with MSM_ADMIN_USER=... MSM_ADMIN_PASS=..."
-    log "Creating the helper's panel account (auto-updater)..."
-    MSM_ADMIN_USER="$ADMIN_USER" MSM_ADMIN_PASS="$ADMIN_PASS" python3 -I - "$HELPER_CREDS" "$PANEL_PORT" <<'PY'
-import json, os, secrets, sys, urllib.request, urllib.error
-creds, port = sys.argv[1], sys.argv[2]
-base = 'http://127.0.0.1:%s' % port
-def call(method, path, body=None, token=None):
-    h = {'Content-Type': 'application/json'}
-    if token: h['Authorization'] = 'Bearer ' + token
-    r = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None, headers=h, method=method)
-    with urllib.request.urlopen(r, timeout=15) as x:
-        return json.load(x)
-try:
-    tok = call('POST', '/login', {'username': os.environ['MSM_ADMIN_USER'], 'password': os.environ['MSM_ADMIN_PASS']})['token']
-except urllib.error.HTTPError:
-    sys.exit('Panel login failed: wrong admin username or password')
-pw = secrets.token_urlsafe(24)
-users = [u['username'] for u in call('GET', '/settings/users', token=tok).get('users', [])]
-if 'auto-updater' in users:
-    call('POST', '/settings/users/auto-updater/password', {'password': pw}, tok)
-    call('POST', '/settings/users/auto-updater/role', {'permission_level': 'admin'}, tok)
-else:
-    call('POST', '/settings/users', {'username': 'auto-updater', 'password': pw, 'permission_level': 'admin'}, tok)
-fd = os.open(creds, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, 'w') as f:
-    json.dump({'username': 'auto-updater', 'password': pw}, f)
-PY
-    unset ADMIN_PASS MSM_ADMIN_PASS
-fi
-chown "$APP_USER:$APP_USER" "$HELPER_CREDS"; chmod 600 "$HELPER_CREDS"
-systemctl enable -q msm-updater
-systemctl restart msm-updater
-
-# ------------------------------------------------------------------ 7. panel memory setting
+# ------------------------------------------------------------------ 8. restart the panel
 if pgrep -u "$APP_USER" -x java >/dev/null; then
-    warn "Minecraft servers are running, so the panel was not restarted. Its lower-memory setting applies at its next restart."
+    warn "Minecraft servers are running, so the panel was not restarted. Its new service settings apply at its next restart."
 else
     systemctl restart mc-web-manager
 fi
 
-# ------------------------------------------------------------------ 8. 1 GB modpack fix for the v0.0.84 binary
-BIN="$APP_DIR/mc-web-manager"
-if [ -f "$BIN" ] && [ "$(sha256sum "$BIN" | cut -d' ' -f1)" = "3b0557b812a728d03ea1a653c03f4996c2f5596a8727bc28ef17c80ee980178c" ]; then
-    if ! pgrep -u "$APP_USER" -x java >/dev/null; then
-        log "Applying the 1 GB modpack fix to the v0.0.84 panel binary..."
-        cp -a "$BIN" "$BIN.orig-0.0.84"
-        python3 -I - "$BIN" <<'PY'
-import sys
-p = sys.argv[1]; off = 4115816
-d = bytearray(open(p, 'rb').read())
-assert d[off:off + 7] == bytes.fromhex('4981fe00000040'), 'unexpected bytes, not patching'
-d[off:off + 7] = bytes.fromhex('4981feffffffff')
-open(p + '.new', 'wb').write(d)
-PY
-        chmod --reference="$BIN" "$BIN.new"; chown --reference="$BIN" "$BIN.new"; mv "$BIN.new" "$BIN"
-        systemctl restart mc-web-manager
-    else
-        warn "Skipped the 1 GB modpack fix while Minecraft servers run. Run this installer again later."
-    fi
-fi
-
 # ------------------------------------------------------------------ done
 sleep 2
-for s in nginx mc-web-manager msm-updater mc-panel-firewall; do
+for s in nginx mc-web-manager mc-panel-firewall; do
     systemctl is-active --quiet "$s" || warn "$s is not running: journalctl -u $s -n 30"
 done
 echo ""
