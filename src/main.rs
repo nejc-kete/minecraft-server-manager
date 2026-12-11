@@ -2875,8 +2875,26 @@ impl CurseForgeAPI {
             }
         };
 
+        // CurseForge lists hashes per file (algo 1 = SHA-1)
+        let want_sha1 = file_data
+            .get("hashes")
+            .and_then(|h| h.as_array())
+            .and_then(|a| a.iter().find(|x| x.get("algo").and_then(|v| v.as_i64()) == Some(1)))
+            .and_then(|x| x.get("value").and_then(|v| v.as_str()))
+            .map(|v| v.to_lowercase());
+
         // Download the file
-        download_bytes_progressed(&download_url, None, map, server_id, label)
+        let bytes = download_bytes_progressed(&download_url, None, map, server_id, label)?;
+        match want_sha1 {
+            Some(want) if sha1_hex(&bytes) != want => {
+                Err(format!("Checksum mismatch for {}: expected {}, got {}", download_url, want, sha1_hex(&bytes)))
+            }
+            Some(_) => Ok(bytes),
+            None => {
+                eprintln!("[download] CurseForge gave no SHA-1 for file {}", file_id);
+                Ok(bytes)
+            }
+        }
     }
 }
 
@@ -2949,6 +2967,9 @@ fn download_bytes_progressed(
     label: &str,
 ) -> Result<Vec<u8>, String> {
     use std::io::Read;
+    if !url.starts_with("https://") {
+        return Err(format!("Refusing a download that isn't HTTPS: {}", url));
+    }
     let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(300));
     if let Some(ua) = user_agent {
         req = req.set("User-Agent", ua);
@@ -5646,6 +5667,36 @@ mod role_tests {
     }
 }
 
+/// True when the browser says this request comes from another website.
+/// Requests without these headers (scripts, the panel's own jobs) pass; they
+/// can't ride on a browser's cookie anyway.
+fn is_cross_site(h: &actix_web::http::header::HeaderMap) -> bool {
+    let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_ascii_lowercase());
+    if get("sec-fetch-site").as_deref() == Some("cross-site") {
+        return true;
+    }
+    let Some(origin) = get("origin") else { return false };
+    if origin == "null" {
+        return true;
+    }
+    // compare host names only: nginx passes the host without the port
+    let origin_host = origin
+        .split("://")
+        .nth(1)
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    let strip_port = |s: &str| -> String {
+        if let Some(rest) = s.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("").to_string()
+        } else {
+            s.rsplit_once(':').map(|(h, p)| if p.chars().all(|c| c.is_ascii_digit()) { h.to_string() } else { s.to_string() }).unwrap_or_else(|| s.to_string())
+        }
+    };
+    let host = get("host").unwrap_or_default();
+    origin_host.is_empty() || strip_port(&origin_host) != strip_port(&host)
+}
+
 async fn auth_middleware<B>(
     req: ServiceRequest,
     next: Next<B>,
@@ -5654,6 +5705,13 @@ where
     B: actix_web::body::MessageBody + 'static,
 {
     let path = req.path().to_string();
+    // Requests that change something must come from the panel's own pages.
+    // Browsers also hold back the SameSite cookie, but this is checked here too.
+    if !matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS") && is_cross_site(req.headers()) {
+        return Ok(req.into_response(
+            HttpResponse::Forbidden().json(json!({"error": "Request from another website refused"})),
+        ));
+    }
     // Page shells are public: they carry no data (all data comes from the API,
     // which stays protected). Serving them publicly also makes a redirect loop
     // impossible - a browser page load cannot send an Authorization header.
@@ -9441,6 +9499,25 @@ async fn save_server_config(data: web::Data<AppState>, path: web::Path<String>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_site_requests_are_spotted() {
+        use actix_web::http::header::{HeaderMap, HeaderName, HeaderValue};
+        let h = |pairs: &[(&str, &str)]| {
+            let mut m = HeaderMap::new();
+            for (k, v) in pairs {
+                m.insert(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+            }
+            m
+        };
+        assert!(!is_cross_site(&h(&[("host", "192.168.0.61"), ("origin", "https://192.168.0.61")])));
+        assert!(!is_cross_site(&h(&[("host", "127.0.0.1"), ("origin", "https://127.0.0.1:18443")])));
+        assert!(!is_cross_site(&h(&[("host", "127.0.0.1:8081")])));
+        assert!(is_cross_site(&h(&[("host", "192.168.0.61"), ("origin", "https://evil.example")])));
+        assert!(is_cross_site(&h(&[("host", "192.168.0.61"), ("origin", "null")])));
+        assert!(is_cross_site(&h(&[("host", "192.168.0.61"), ("sec-fetch-site", "cross-site")])));
+        assert!(is_cross_site(&h(&[("host", "192.168.0.61"), ("origin", "https://192.168.0.61.evil.example")])));
+    }
 
     #[test]
     fn memory_values_are_strict() {

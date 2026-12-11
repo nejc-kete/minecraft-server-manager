@@ -10,6 +10,38 @@ use hmac::{Hmac, Mac};
 const TOTP_FILE: &str = "./totp.json";
 static TOTP_LOCK: Mutex<()> = Mutex::new(());
 
+/// Wrong codes per account: after MAX_FAILS within the window, codes for that
+/// account are refused until the window has passed. nginx already limits each
+/// address; this also stops guessing spread over many addresses.
+const MAX_FAILS: u32 = 10;
+const FAIL_WINDOW_SECS: i64 = 15 * 60;
+static FAILS: Mutex<Option<HashMap<String, (u32, i64)>>> = Mutex::new(None);
+
+fn locked_out(user: &str) -> bool {
+    let now = chrono::Utc::now().timestamp();
+    let mut g = FAILS.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    m.retain(|_, (_, first)| now - *first < FAIL_WINDOW_SECS);
+    m.get(user).map(|(n, _)| *n >= MAX_FAILS).unwrap_or(false)
+}
+
+fn note_result(user: &str, ok: bool) {
+    let now = chrono::Utc::now().timestamp();
+    let mut g = FAILS.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if ok {
+        m.remove(user);
+    } else {
+        let e = m.entry(user.to_string()).or_insert((0, now));
+        e.0 += 1;
+        if e.0 == MAX_FAILS {
+            eprintln!("[2fa] {} wrong codes for '{}': codes refused for 15 minutes", MAX_FAILS, user);
+        }
+    }
+}
+
+const LOCKED_MSG: &str = "Too many wrong codes. Wait 15 minutes and try again.";
+
 /// Minimum length for every new password (create user, reset, own change).
 pub const PW_MIN: usize = 10;
 
@@ -131,7 +163,12 @@ pub fn check_login(username: &str, otp: Option<&str>) -> Result<(), String> {
     if code.is_empty() {
         return Err("Enter the 6-digit code from your authenticator app".into());
     }
-    if verify(entry, code) {
+    if locked_out(&key) {
+        return Err(LOCKED_MSG.into());
+    }
+    let ok = verify(entry, code);
+    note_result(&key, ok);
+    if ok {
         let _ = save(&db);
         Ok(())
     } else {
@@ -253,7 +290,12 @@ pub async fn disable_2fa(req: HttpRequest, body: web::Json<serde_json::Value>) -
     if !entry.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
         return HttpResponse::Ok().json(json!({"enabled": false}));
     }
-    if !verify(entry, &code) {
+    if locked_out(&key) {
+        return HttpResponse::TooManyRequests().json(json!({"error": LOCKED_MSG}));
+    }
+    let ok = verify(entry, &code);
+    note_result(&key, ok);
+    if !ok {
         return HttpResponse::BadRequest().json(json!({"error": "That code is wrong. Enter the current code to turn it off."}));
     }
     db.remove(&key);
@@ -309,6 +351,19 @@ mod tests {
         let raw = [1u8, 2, 3, 200, 255, 0, 17, 99, 42, 7];
         assert_eq!(b32decode(&b32encode(&raw)).unwrap(), raw.to_vec());
         assert_eq!(b32encode(b"foobar"), "MZXW6YTBOI");
+    }
+
+    #[test]
+    fn account_lockout_after_ten_wrong_codes() {
+        let u = "lockout-test-user";
+        for _ in 0..9 {
+            note_result(u, false);
+        }
+        assert!(!locked_out(u));
+        note_result(u, false);
+        assert!(locked_out(u));
+        note_result(u, true);
+        assert!(!locked_out(u));
     }
 
     #[test]
