@@ -1,258 +1,276 @@
-# Minecraft Server Manager
+# Minepanel
 
-A web-based Minecraft server management panel built with Rust (Actix-web).
+A web panel for running Minecraft servers on your own Linux machine. One Rust
+program (Actix-web) that starts and watches the servers, installs modpacks, and
+keeps itself and the machine up to date.
 
 ## Features
 
-- Multi-user with permission levels (admin / user / viewer)
-- Create, start, stop, restart, delete servers
-- Support for Vanilla, Fabric, Forge, and Paper server types
-- Real-time console output (no `screen` dependency)
-- File browser with drag-and-drop upload
-- Backup and restore
-- CurseForge modpack integration
-- Auto-update checking
-- Crash detection and auto-restart
-- System resource monitoring (CPU, RAM, disk)
-- Mobile-friendly web UI
+**Servers**
+- Create Vanilla, Paper, Fabric, Forge and NeoForge servers, or install a
+  CurseForge modpack; import and export servers as zip files
+- Start, stop and restart; live console with colours; crash detection with
+  automatic restart; start chosen servers when the machine boots
+- Files tab (sizes, dates, rename, upload, download several files as a zip),
+  Players tab (online, last seen, whitelist, ops, bans), Config tab (common
+  `server.properties` settings and the modpack's memory), Logs tab
+- Backups on a schedule or by hand, with labels such as "Before update to …";
+  restore and delete. Scheduled backups are skipped when nobody has played since
+  the last one
+- Modpack updates: check and install on a schedule in your own time zone, wait
+  while players are online, warn them in chat, back up first and start the
+  server again afterwards; or install any version (upgrade or downgrade) by hand
+- Server options: stop the server when nobody is playing, recommended Java
+  settings (Aikar's flags), a warning when the memory limits add up to more than
+  the machine has, and freeing a stopped server's files from memory
+- Per-server CPU and memory, machine CPU, memory and disk
 
-## Quick Install (Ubuntu/Debian)
+**Accounts and security**
+- Roles: admin, user (operator) and viewer, enforced by the panel itself
+- Two-factor sign-in (authenticator app codes) with a lockout after 10 wrong
+  codes; passwords of at least 10 characters, stored with Argon2id
+- Activity log: who did what, when, from which address
+- With the extras installer: HTTPS through nginx, security headers, sign-in rate
+  limit, an optional country allow-list, and a systemd sandbox for the panel
+
+**Upkeep**
+- The panel updates itself from GitHub Releases. Downloads are checked against
+  their published SHA-256, and an automatic install waits until nobody is
+  playing, then starts the servers that were running
+- Automatic Linux security updates (Debian's unattended-upgrades) with an
+  optional nightly restart window that also waits for empty servers
+- Memory cache cleaner: frees backups, logs and update downloads from the page
+  cache, and the game files of servers that aren't running
+
+## Install (Debian / Ubuntu)
+
+Download `minepanel-installer-<version>.zip` from the
+[latest release](https://github.com/nejc-kete/minecraft-server-manager/releases/latest)
+and run its installer:
 
 ```bash
-# Download and run the installer
-curl -fsSL https://raw.githubusercontent.com/your-repo/minecraft-manager/main/scripts/install.sh | sudo bash
-
-# Or if you have the zip:
-unzip 9.0.zip
-cd minecraft-manager
+unzip minepanel-installer-0.1.0.zip -d minepanel && cd minepanel
 sudo bash scripts/install.sh
 ```
 
-The installer will:
-- Install all system dependencies
-- Install Java 8, 11, 17, and 21
-- Create a dedicated service user
-- Set up the systemd service
-- Configure firewall rules
-- Enable auto-start on boot
+`scripts/install.sh` installs the panel and then runs `scripts/install-extras.sh`:
 
-## Manual Build
+| Step | What it does |
+|---|---|
+| Panel | Java 8, 11, 17 and 21, the `mcmanager` service account (no login), `/opt/mc-web-manager`, the systemd service, start on boot |
+| Extras | nginx with HTTPS on port 443 (its own certificate authority), the web page add-ons, a firewall rule that keeps the panel's own port (8081) local, the service sandbox, the country allow-list, automatic Linux updates (off until switched on) |
 
-### Prerequisites
+Installer options (environment variables):
 
-- Rust toolchain (1.70+)
-- GCC (C linker)
+| Variable | Effect |
+|---|---|
+| `MSM_SKIP_EXTRAS=1` | Install only the panel (plain HTTP on port 8081, no nginx) |
+| `MSM_ALLOW_COUNTRIES="SI"` | Allow the web panel only from these countries (plus local networks), e.g. `"SI HR AT"` |
+| `MSM_AUTO_UPDATES=1` | Turn automatic Linux updates on right away |
+| `MC_BINARY_URL=…` | Download the panel program from this address instead of using the one in the zip |
+| `MSM_KEEP_RUST=1` | When building from source, keep the Rust toolchain the installer installed |
 
-### Build
+Run the extras again after updating to a new release, to get its page and
+web-server changes: `sudo bash scripts/install-extras.sh`. Remove them with
+`sudo bash scripts/install-extras.sh --uninstall` (the panel stays).
+
+Without the zip, `scripts/bootstrap.sh` downloads and runs it:
+`MC_INSTALL_URL=<address of the installer zip> bash scripts/bootstrap.sh`.
+
+### First sign-in
+
+Open `https://<server>/`. To remove the browser's certificate warning, download
+`https://<server>/__msm/minepanel-ca.crt` and add it to your computer's trusted
+root certificates.
+
+Sign in as `admin`. The first password is random and saved only in
+`/opt/mc-web-manager/initial_admin_password.txt` (readable only by the panel):
+
+```bash
+sudo cat /opt/mc-web-manager/initial_admin_password.txt
+```
+
+Change it in Profile, turn on two-factor login there, then delete the file. To
+choose the first password yourself, set `MC_ADMIN_PASSWORD` before the first
+start.
+
+**Locked out?** Stop the service, delete `/opt/mc-web-manager/users.json` and
+`totp.json`, and start it again: a new `admin` password is created (all other
+accounts are removed).
+
+## Roles
+
+Accounts are created by an admin; there is no sign-up.
+
+| | admin | user | viewer |
+|---|---|---|---|
+| See servers, stats, console, logs, players | yes | yes | yes |
+| Start, stop, restart, send console commands, make a backup | yes | yes | no |
+| Files, config, backups (restore, delete, download), modpack updates | yes | no | no |
+| Create, import, export and delete servers | yes | no | no |
+| Settings (panel, Linux updates, cache, CurseForge key), users | yes | no | no |
+| Own password, display name, avatar, two-factor login | yes | yes | yes |
+
+Files and configs are admin-only because editing a server's files or start
+command is the same as running programs on the machine. Roles apply to all
+servers.
+
+## Sign-in and sessions
+
+- Sessions last 7 days. The browser keeps the session in an `HttpOnly`,
+  `SameSite=Lax` cookie (`Secure` behind HTTPS); scripts can send
+  `Authorization: Bearer <token>` instead. Changing a password or role, deleting
+  a user or signing out ends that user's sessions.
+- With two-factor login on, sign-in needs the password and a current code; a code
+  works once. After 10 wrong codes in 15 minutes, codes for that account are
+  refused for 15 minutes. Changing your password or turning 2FA off also needs a
+  current code (and turning it off needs your password). An admin can turn 2FA
+  off for a user who lost their phone (Settings → Users).
+- Requests that change something are refused when they come from another
+  website.
+
+## Settings
+
+- **Servers** (admin): panel version and updates, start on boot, CurseForge key
+  (with a test button), Linux updates, memory cache, activity log.
+- **Users** (admin): add users, change roles, reset passwords, turn off 2FA.
+- **Profile** (everyone): display name, avatar, password, two-factor login.
+
+Per server, on the server page (⋯ → **Server options**, admin):
+
+| Option | Effect |
+|---|---|
+| Stop when nobody is playing | Stop the server after 10 minutes to 4 hours with nobody online |
+| Recommended Java settings | Aikar's flags in `variables.txt`; applies at the next start |
+| Free game files from memory after it stops | `0d:00h:00m:00s` frees them right away (default), a longer time keeps them for a quick restart, `never` always keeps them |
+
+Per server, in the **Config** tab: `auto_start`, `autostart_delay`,
+`shutdown_timeout`, `crash_detection`, `ignored_crash_codes`, log limits, memory,
+Java, start command.
+
+## Panel updates
+
+Settings → Servers checks GitHub Releases of `nejc-kete/minecraft-server-manager`
+(the newest tag is the version; its `mc-web-manager-*.zip` is the download, and its
+`manifest.json` carries the SHA-256). A download that doesn't match is never
+installed.
+
+| Setting | Effect |
+|---|---|
+| Check for updates | Look for new versions on a timer (off on a new install) and how often |
+| Install panel updates by itself | Install a new version without asking |
+| Wait until nobody is playing | Hold an automatic install while players are online, posting one chat notice; after the longest wait (default 1 day) it warns in chat and goes ahead |
+
+An install keeps the old program in `/opt/mc-web-manager/updates/` (the two
+newest), stops the running servers cleanly, restarts the panel and starts them
+again. To roll back:
+
+```bash
+sudo ls /opt/mc-web-manager/updates/
+sudo cp /opt/mc-web-manager/updates/backup-<time>-<version> /opt/mc-web-manager/mc-web-manager
+sudo systemctl restart mc-web-manager
+```
+
+Your own update source instead of GitHub: set `MC_MANAGER_UPDATE_URL`, or put the
+address in `/opt/mc-web-manager/manager_update_url`. It must serve
+`{"version":"0.1.0","url":"https://…/file.zip","sha256":"…"}`.
+
+## Linux updates
+
+Settings → Servers → **Linux updates** (admin, needs the extras):
+
+- **Install updates automatically:** Debian's `unattended-upgrades` installs
+  security and stability updates every night, plus Java from Adoptium. Java is
+  never replaced while a Minecraft server runs.
+- **Restart when an update needs it:** never (default) or a nightly 2-hour
+  window. The restart waits until nobody is playing, then saves and stops the
+  servers and starts them again afterwards.
+- **Install now**, and a status line (updates waiting, restart needed, kernel).
+
+The panel has no root rights: it may only start five fixed actions of
+`minepanel-os@.service` through one sudo rule.
+
+## Configuration
+
+Environment variables of the panel (set in the systemd service):
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `8081` | Port the panel listens on |
+| `MC_BIND` | `0.0.0.0` | Address to listen on; the extras set `127.0.0.1` so only nginx reaches it |
+| `MC_ADMIN_PASSWORD` | random | First `admin` password, used only when `users.json` doesn't exist yet |
+| `CURSEFORGE_API_KEY` | empty | CurseForge key; usually set in Settings instead (saved in `servers/api_key.txt`) |
+| `MC_COOKIE_SECURE` | off | `1` adds `Secure` to the session cookie (nginx already does this) |
+| `MC_MANAGER_UPDATE_URL` | empty | Your own update manifest (see Panel updates) |
+| `MC_MANAGER_GITHUB_TOKEN` | empty | Token for update checks if the repository is private; also read from `manager_github_token` |
+| `MC_MANAGER_ALLOW_UNVERIFIED` | off | `1` allows installing a release without a checksum |
+| `RUST_LOG` | `info` | Log level |
+
+Files in `/opt/mc-web-manager` (readable only by the panel's account):
+
+| File | Contents |
+|---|---|
+| `users.json`, `totp.json` | Accounts (password hashes) and two-factor secrets |
+| `servers/servers.json`, `servers/<id>/` | Server settings and server folders |
+| `manager_settings.json` | Panel update and start-on-boot settings |
+| `modpack_schedule.json`, `backup_labels.json` | Modpack update schedules with history, backup labels |
+| `cache_settings.json`, `server_options.json` | Memory cache settings, per-server options |
+| `os_updates.json` | Linux update restart window |
+| `activity.log` | Activity log |
+
+## Java
+
+Each server picks its own Java from the Minecraft version, or the one set in its
+Config tab:
+
+| Minecraft | Java |
+|---|---|
+| 1.12 and older | 8 |
+| 1.13 – 1.16 | 11 |
+| 1.17 – 1.20 | 17 |
+| 1.21 and newer | 21 |
+| 26 and newer | 25 |
+
+`/opt/mc-web-manager/switch-java.sh 8|11|17|21` (run as root) changes the
+machine's default `java`; the panel doesn't need it.
+
+## Build from source
 
 ```bash
 cargo build --release
 ./target/release/mc-web-manager
 ```
 
-### Default Credentials
+Needs a current stable Rust toolchain and a C linker. `cargo test` runs the tests.
 
-There is no built-in default password. On first start the manager creates `admin` with a
-random password, prints it once to the log (`journalctl -u mc-web-manager | grep -A4 'INITIAL ADMIN'`)
-and saves it to `./initial_admin_password.txt` (mode 600; delete it after use). To choose your own,
-set `MC_ADMIN_PASSWORD` before the first start.
+## API
 
-Users are stored in `./users.json` (mode 600, password hashes only) and survive restarts and updates.
-**Locked out?** Stop the service, delete `users.json`, start it again - a new `admin` password is
-generated and printed (this removes all other users).
+All routes need a session (cookie or `Authorization: Bearer <token>`), except
+`POST /login`. Most write routes are admin-only (see Roles).
 
-## Roles & Permissions
-
-Accounts are created by an administrator — there is no self-registration.
-
-| Capability | admin | user | viewer |
-|---|---|---|---|
-| View servers, stats, logs, console | yes | yes | yes |
-| Start / stop / restart | yes | yes | yes |
-| Create servers | yes | yes | no |
-| Edit config, files, backups | yes | yes | no |
-| Send console commands | yes | yes | no |
-| Delete servers | yes | no | no |
-| CurseForge API key / server settings | yes | no | no |
-| Manage users (add, roles, reset passwords) | yes | no | no |
-| Change own password / display name / avatar | yes | yes | yes |
-
-Login issues a bearer token that is stored server-side; every request must send
-`Authorization: Bearer <token>`. Changing a password or role, deleting a user, or
-logging out invalidates that user's sessions.
-
-Sessions expire after 7 days and are swept hourly. Page shells (`/`, `/dashboard`,
-`/server/{id}`) are public — they carry no data; the APIs behind them stay protected,
-and a browser navigation without a valid session is redirected to the login page.
-
-## Server Lifecycle
-
-These fields are set per server under **Settings → Configuration** (or the Launch
-Parameters tab) and all take effect immediately:
-
-| Field | Effect |
+| Area | Routes |
 |---|---|
-| `auto_start` | Launched automatically when the manager starts. |
-| `autostart_delay` | Pause in seconds between servers during a boot auto-start, so they do not all hit disk at once. |
-| `shutdown_timeout` | Seconds to wait after sending `stop` before the process is force-killed. |
-| `crash_detection` | When on, an unexpected exit is treated as a crash: status becomes **Error** and the server is restarted within ~30 s. |
-| `ignored_crash_codes` | Comma-separated exit codes that are *not* treated as crashes (e.g. `0,1`). |
-| `remove_old_logs` | Delete archived log files older than this many days (0 = off). `latest.log` and `server.log` are never touched. |
-
-A manager restart clears any server left marked `Running` in `servers/servers.json`,
-since no server process survives a restart of the manager itself.
-
-## Settings Tabs
-
-- **Servers** (admin) — manager version, auto-start, auto update check and install, plus the CurseForge API key.
-- **Profile** (all) — display name, avatar, and your own password.
-- **Users** (admin) — add users, change roles, reset passwords, delete users.
-
-## Updating the Manager Itself
-
-Settings → Servers → **Minecraft Server Manager** shows the installed version and can
-download/install a newer release.
-
-**By default it checks GitHub Releases** for `nejc-kete/minecraft-server-manager`: the
-newest release's tag is the version (a leading `v` is ignored) and its `.zip` asset is
-the download. Nothing to configure for a public repository.
-
-If the repository is **private**, the GitHub API answers `404` without credentials, so
-the check reports that plainly. Provide a token with `Contents: Read` access:
-
-```bash
-MC_MANAGER_GITHUB_TOKEN=ghp_xxx ./scripts/install.sh   # writes ./manager_github_token, mode 600
-```
-
-or set `MC_MANAGER_GITHUB_TOKEN` in the environment / drop a `manager_github_token` file
-next to the binary. The token is also sent when downloading the release asset.
-
-**To use your own manifest instead**, set `MC_MANAGER_UPDATE_URL` (or drop a file named
-`manager_update_url` containing just the URL next to the binary). An explicit manifest
-always wins over GitHub:
-
-```json
-{"version": "0.0.81", "url": "https://example.com/0.0.81.zip"}
-```
-
-The archive must contain the `mc-web-manager` binary (any path inside the zip).
-`.github/workflows/release.yml` builds and publishes both the zip and a `manifest.json`
-on every `v*` tag, so the two sources stay in sync.
-
-Three behaviour toggles are stored in `./manager_settings.json` (Settings → Servers →
-Minecraft Server Manager → Save):
-
-| Setting | Effect |
-|---|---|
-| **Auto Start** | `systemctl enable/disable mc-web-manager` — launch the manager on boot |
-| **Auto check for updates** | Background loop (60 s tick) re-reads the manifest at your interval and records the latest version |
-| **Update check interval** | Minutes between automatic checks; `0` = off |
-| **Auto install updates** | When a newer version is found, download and install it without prompting (restarts the service) |
-
-### How Auto Start actually works
-
-The service runs as the unprivileged `mcmanager` user, and `systemctl enable` needs
-root. The installer therefore writes a deliberately narrow sudoers rule:
-
-```
-mcmanager ALL=(root) NOPASSWD: /usr/bin/systemctl enable mc-web-manager,
-    /usr/bin/systemctl disable mc-web-manager,
-    /usr/bin/systemctl restart mc-web-manager,
-    /usr/bin/systemctl is-enabled mc-web-manager
-```
-
-The app calls `sudo -n systemctl …` (falling back to a direct call). Settings →
-Servers also shows the **real** systemd state next to the toggle, so the checkbox
-no longer claims success when the unit did not actually change. If it reads
-`disabled - the manager will NOT start on boot`, run `sudo bash scripts/install.sh`
-to install the sudoers rule.
-
-```bash
-# systemd install
-MC_MANAGER_UPDATE_URL=https://example.com/manager.json ./mc-web-manager
-```
-
-Updating downloads to `./updates/`, verifies the archive contains a plausible binary
-(> 1 MB), backs up the running executable to `./updates/backup-<timestamp>-<version>`,
-atomically swaps it in with `rename()`, then runs `systemctl restart mc-web-manager`.
-Because a running executable cannot be overwritten (`ETXTBSY`), the swap is done by
-staging `<binary>.new` and renaming it over the target — the running process keeps the
-old inode and the new binary takes effect on restart.
-
-Roll back if a release is bad:
-
-```bash
-sudo cp /opt/mc-web-manager/backup-<timestamp>-<version> /opt/mc-web-manager/mc-web-manager
-sudo systemctl restart mc-web-manager
-```
-
-## Configuration
-
-| Environment Variable | Default | Description |
-|---|---|---|
-| `PORT` | `8081` | Web UI port |
-| `MC_MANAGER_UPDATE_URL` | (empty) | JSON manifest for manager self-update: `{"version":"0.0.81","url":"https://host/0.0.81.zip"}`. Takes priority over GitHub Releases |
-| `MC_MANAGER_GITHUB_TOKEN` | (empty) | GitHub token for the self-update check when the repository is private. Also read from `./manager_github_token` |
-| `CURSEFORGE_API_KEY` | (empty) | CurseForge API key for modpack features |
-| `MC_ADMIN_PASSWORD` | (random) | Initial `admin` password, used only when `users.json` does not exist yet |
-| `MC_COOKIE_SECURE` | (off) | Set to `1` once the panel is served over HTTPS so the session cookie gets the `Secure` flag |
-| `RUST_LOG` | `info` | Log level |
-
-## Java Version Switching
-
-Minecraft versions require different Java versions:
-
-| Minecraft Version | Java Version |
-|---|---|
-| 1.12 and below | Java 8 |
-| 1.13 - 1.16 | Java 11 |
-| 1.17 - 1.20.4 | Java 17 |
-| 1.20.5+ | Java 21 |
-
-Switch Java version:
-```bash
-/opt/mc-web-manager/switch-java.sh 17
-```
-
-## API Endpoints
-
-| Method | Path | Description |
-|---|---|---|
-| POST | `/login` | Authenticate (returns a bearer token) |
-| POST | `/logout` | Invalidate the current session |
-| GET | `/servers` | List servers |
-| POST | `/servers` | Create server |
-| POST | `/servers/{id}/start` | Start server |
-| POST | `/servers/{id}/stop` | Stop server |
-| POST | `/servers/{id}/restart` | Restart server |
-| DELETE | `/servers/{id}` | Delete server (admin only) |
-| GET | `/servers/{id}/files` | List files |
-| GET | `/servers/{id}/file` | Read file |
-| POST | `/servers/{id}/file` | Write file |
-| POST | `/servers/{id}/upload` | Upload file |
-| POST | `/servers/{id}/cmd` | Send console command |
-| GET | `/servers/{id}/console` | Get console output |
-| GET | `/system/stats` | System health metrics |
-| GET | `/settings/profile` | Current user's profile |
-| POST | `/settings/profile` | Update display name |
-| POST | `/settings/profile/password` | Change own password |
-| POST | `/settings/profile/avatar` | Upload avatar (multipart) |
-| GET | `/avatars/{username}` | Serve an avatar |
-| GET | `/settings/users` | List users (admin) |
-| POST | `/settings/users` | Create user (admin) |
-| POST | `/settings/users/{u}/role` | Change a user's role (admin) |
-| POST | `/settings/users/{u}/password` | Reset a user's password (admin) |
-| DELETE | `/settings/users/{u}` | Delete a user (admin) |
+| Sign-in | `POST /login` (`username`, `password`, `otp`), `POST /logout` |
+| Servers | `GET/POST /servers`, `GET/DELETE /servers/{id}`, `POST /servers/{id}/start\|stop\|restart\|cmd`, `GET /servers/{id}/console`, `GET /servers/{id}/stats`, `POST /servers/{id}/config`, `GET/POST /servers/{id}/options` |
+| Files | `GET /servers/{id}/files/list?path=`, `GET/POST/DELETE /servers/{id}/file/{path}`, `GET /servers/{id}/download/{path}`, `POST /servers/{id}/upload\|mkdir\|extract-zip`, `POST /servers/{id}/files/rename\|zip` |
+| Config, players | `GET/POST /servers/{id}/config/properties`, `GET /servers/{id}/players/info`, `GET/POST /servers/{id}/players`, `POST /servers/{id}/players/fix-ids` |
+| Backups | `POST /servers/{id}/backup`, `GET /servers/{id}/backups`, `POST /servers/{id}/restore/{name}`, `DELETE /servers/{id}/backup/{name}`, `GET/POST /servers/{id}/backups/labels` |
+| Modpacks | `GET /servers/{id}/update/check\|versions`, `POST /servers/{id}/update/perform`, `POST /servers/{id}/update/install/{file}`, `GET/POST /servers/{id}/update/schedule`, `POST /servers/{id}/update/schedule/run` |
+| Overview | `GET /servers-overview`, `GET /servers-cpu`, `GET /system/stats` |
+| Settings | `GET /settings/manager`, `POST /settings/manager/config\|check\|update`, `GET/POST /settings/cache`, `POST /settings/cache/clear`, `GET/POST /settings/os-updates`, `GET /settings/activity`, `POST /settings/api-key`, `POST /settings/api-key/test` |
+| Profile | `GET/POST /settings/profile`, `POST /settings/profile/password\|avatar`, `GET /settings/profile/2fa`, `POST /settings/profile/2fa/setup\|enable\|disable` |
+| Users | `GET/POST /settings/users`, `POST /settings/users/{u}/password\|role`, `POST /settings/users/{u}/2fa/reset`, `DELETE /settings/users/{u}` |
 
 ## Architecture
 
 ```
-mc-web-manager (single binary)
-├── Actix-web HTTP server (port 8081)
-├── Embedded frontend (HTML/CSS/JS)
-├── JSON file storage (servers.json)
-├── Direct process management (no screen/tmux)
-└── Async I/O (tokio)
+mc-web-manager (one program, runs as mcmanager)
+├── Actix-web HTTP server (127.0.0.1:8081 behind nginx)
+├── Built-in pages; extra page add-ons served by nginx from /var/www/msm-ui
+├── JSON files for settings and accounts (no database)
+├── Minecraft servers as child processes (no screen/tmux)
+└── Background jobs: schedules, backups, crash checks, cache cleaning,
+    panel and Linux updates, start-script permissions, leftover Java cleanup
 ```
 
 ## License

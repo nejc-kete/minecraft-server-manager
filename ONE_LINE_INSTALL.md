@@ -1,53 +1,38 @@
-# One-Line Install
+# Installing Minepanel
 
-## Option 1: From GitHub (recommended)
+The full guide is in [README.md](README.md#install-debian--ubuntu). In short:
 
-Host the repo on GitHub, then run on your server:
+## From a release (recommended)
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR_USERNAME/minecraft-manager/main/scripts/install.sh | sudo bash
-```
-
-## Option 2: From local zip file
+1. Download `minepanel-installer-<version>.zip` from the
+   [latest release](https://github.com/nejc-kete/minecraft-server-manager/releases/latest).
+2. On the server:
 
 ```bash
-# On your server, download the zip first, then:
-cd /tmp && unzip 9.0.zip && cd minecraft-manager && sudo bash scripts/install.sh
+unzip minepanel-installer-0.1.0.zip -d minepanel && cd minepanel
+sudo bash scripts/install.sh
 ```
 
-## Option 3: Using bootstrap (downloads zip from URL)
+## Download and install in one go
+
+`scripts/bootstrap.sh` downloads the installer zip and runs it. Give it the
+address of the zip from the release page:
 
 ```bash
-MC_INSTALL_URL=https://your-host/9.0.zip curl -fsSL https://raw.githubusercontent.com/YOUR_USERNAME/minecraft-manager/main/scripts/bootstrap.sh | sudo bash
+MC_INSTALL_URL=https://github.com/nejc-kete/minecraft-server-manager/releases/download/v0.1.0/minepanel-installer-0.1.0.zip \
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/nejc-kete/minecraft-server-manager/main/scripts/bootstrap.sh)"
 ```
 
-## Option 4: Fully offline (copy binary)
+Run it as root (or put `sudo -E` in front, so `MC_INSTALL_URL` is kept).
+
+## After install
+
+- Open `https://<server>/` (or `http://<server>:8081` with `MSM_SKIP_EXTRAS=1`).
+- Sign in as `admin`; the first password is in
+  `/opt/mc-web-manager/initial_admin_password.txt`:
 
 ```bash
-# Copy the binary to your server
-scp target/release/mc-web-manager user@server:/tmp/
-# On the server:
-sudo mkdir -p /opt/mc-web-manager
-sudo cp /tmp/mc-web-manager /opt/mc-web-manager/
-sudo chmod +x /opt/mc-web-manager/mc-web-manager
-# Then run install.sh (it will detect the local binary)
+sudo cat /opt/mc-web-manager/initial_admin_password.txt
 ```
 
-## What the one-line command does:
-
-1. Downloads the install script
-2. Updates system packages
-3. Installs Java 8, 11, 17, 21
-4. Creates service user and directories
-5. Installs the binary
-6. Creates systemd service
-7. Configures firewall
-8. Starts the service
-
-## After install:
-
-- Web UI: http://YOUR_SERVER_IP:8081
-- Login: `admin` with a random password generated on first start:
-  `sudo journalctl -u mc-web-manager | grep -A4 'INITIAL ADMIN'`
-  (also saved to `/opt/mc-web-manager/initial_admin_password.txt`, mode 600 - delete it after use)
-- Change the password after first login
+- Change it in Profile, turn on two-factor login there, then delete that file.
