@@ -144,7 +144,7 @@ fn root_pid(s: &ServerConfig) -> Option<i32> {
         std::fs::read_to_string(s.directory.join("server.pid"))
             .ok()
             .and_then(|t| t.trim().parse::<i32>().ok())
-            .filter(|p| *p > 1)
+            .filter(|p| crate::pid_runs_in(*p, &s.directory))
     })
 }
 

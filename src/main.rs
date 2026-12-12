@@ -2729,7 +2729,7 @@ fn server_directory_is_valid(dir: &str) -> bool {
     let Ok(candidate) = std::fs::canonicalize(dir) else {
         return false;
     };
-    candidate.starts_with(&root)
+    candidate != root && candidate.starts_with(&root)
 }
 
 /// execution_command is a PATH, not a command line. Arguments would silently
@@ -2789,6 +2789,34 @@ pub fn lower_this_thread_priority() {
     }
 }
 
+/// Whether `pid` is a live process running inside `dir` (its working folder).
+/// server.pid can be stale, and Linux reuses process numbers: never kill a
+/// number from it without checking it is still this server.
+pub fn pid_runs_in(pid: i32, dir: &std::path::Path) -> bool {
+    if pid <= 1 || pid == std::process::id() as i32 {
+        return false;
+    }
+    let Ok(cwd) = std::fs::read_link(format!("/proc/{}/cwd", pid)) else { return false };
+    let cwd = std::path::PathBuf::from(cwd.to_string_lossy().trim_end_matches(" (deleted)"));
+    let Ok(dir) = std::fs::canonicalize(dir) else { return false };
+    cwd.starts_with(&dir)
+}
+
+/// Kill the process in `dir`/server.pid if it really is this server's, then
+/// remove the file. Returns true if something was killed.
+fn kill_stale_server_pid(dir: &std::path::Path) -> bool {
+    let f = dir.join("server.pid");
+    let pid = std::fs::read_to_string(&f).ok().and_then(|t| t.trim().parse::<i32>().ok());
+    let _ = std::fs::remove_file(&f);
+    match pid {
+        Some(p) if pid_runs_in(p, dir) => {
+            kill_pid_force(p);
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn kill_pid_force(pid: i32) {
     if pid > 1 {
         unsafe {
@@ -2817,6 +2845,7 @@ impl CurseForgeAPI {
     pub fn get_modpack_files(&self, modpack_id: i32, page_size: i32, page_index: i32) -> Result<serde_json::Value, String> {
         let url = format!("{}/mods/{}/files?pageSize={}&pageIndex={}", self.base_url, modpack_id, page_size, page_index);
         let response = ureq::get(&url)
+            .timeout(std::time::Duration::from_secs(60))
             .set("Accept", "application/json")
             .set("x-api-key", &self.api_key)
             .call();
@@ -2848,6 +2877,7 @@ impl CurseForgeAPI {
         // Get file metadata to find download URL
         let url = format!("{}/mods/{}/files/{}", self.base_url, mod_id, file_id);
         let response = ureq::get(&url)
+            .timeout(std::time::Duration::from_secs(60))
             .set("Accept", "application/json")
             .set("x-api-key", &self.api_key)
             .call()
@@ -3131,7 +3161,10 @@ fn install_loader(
                 "https://meta.fabricmc.net/v2/versions/loader/{}/{}",
                 mc_version, loader_version
             );
-            let resp = ureq::get(&meta).call().map_err(|e| format!("Fabric meta error: {}", e))?;
+            let resp = ureq::get(&meta)
+                .timeout(std::time::Duration::from_secs(60))
+                .call()
+                .map_err(|e| format!("Fabric meta error: {}", e))?;
             let text = resp.into_string().map_err(|e| e.to_string())?;
             let json: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -3947,6 +3980,7 @@ pub fn download_vanilla_jar(
     let manifest_url = "https://launchermeta.mojang.com/mc/game/version_manifest.json";
 
     let response = ureq::get(manifest_url)
+        .timeout(std::time::Duration::from_secs(60))
         .set("Accept", "application/json")
         .call()
         .map_err(|e| format!("Failed to fetch version manifest: {}", e))?;
@@ -3970,6 +4004,7 @@ pub fn download_vanilla_jar(
 
     // Fetch version metadata to get server download URL
     let version_response = ureq::get(version_url)
+        .timeout(std::time::Duration::from_secs(60))
         .set("Accept", "application/json")
         .call()
         .map_err(|e| format!("Failed to fetch version metadata: {}", e))?;
@@ -4017,6 +4052,7 @@ pub fn download_paper_jar(
     // API returns a JSON array directly
     let builds_url = format!("https://fill.papermc.io/v3/projects/paper/versions/{}/builds", mc_version);
     let response = ureq::get(&builds_url)
+        .timeout(std::time::Duration::from_secs(60))
         .set("User-Agent", "mc-web-manager/1.0")
         .set("Accept", "application/json")
         .call()
@@ -4686,14 +4722,12 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
     let _ = std::fs::create_dir_all(&logs_dir);
     apply_server_properties(&dir, &cfg_name, &server_ip, &server_port);
 
-    // Kill any existing process from PID file before starting
+    // Kill a leftover process of this server (only if it really runs in this
+    // server's folder: the number in server.pid may now belong to anything).
     let pid_file = format!("{}/server.pid", dir);
-    if let Ok(pid_content) = std::fs::read_to_string(&pid_file) {
-        if let Ok(pid) = pid_content.trim().parse::<i32>() {
-            kill_pid_force(pid);
-            // Async sleep: std::thread::sleep here would park a worker thread.
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
+    if kill_stale_server_pid(std::path::Path::new(&dir)) {
+        // Async sleep: std::thread::sleep here would park a worker thread.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
 
     // Remove stale session.lock file if present (from crashed/killed server)
@@ -4792,6 +4826,7 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
     // Spawn async task to read stdout into ring buffer (no lock held)
     let server_id_clone = server_id.to_string();
     let data_clone = data.clone();
+    let pid_file_exit = pid_file.clone();
     if let Some(stdout) = stdout {
         tokio::spawn(async move {
             use tokio::io::{AsyncBufReadExt, BufReader};
@@ -4824,6 +4859,11 @@ async fn launch_server(data: &web::Data<AppState>, server_id: &str) -> Result<i3
                 Some(ch) => ch.wait().await.ok().and_then(|s| s.code()),
                 None => None,
             };
+            // This process is gone: drop its server.pid so the number can't be
+            // mistaken for the server later (only if it is still ours).
+            if std::fs::read_to_string(&pid_file_exit).map(|t| t.trim() == pid.to_string()).unwrap_or(false) {
+                let _ = std::fs::remove_file(&pid_file_exit);
+            }
 
             let ignored: Vec<i32> = ignored_codes
                 .split(',')
@@ -5967,7 +6007,15 @@ async fn logout_user(req: HttpRequest) -> impl Responder {
         }
     }
     HttpResponse::Ok()
-        .cookie(actix_web::cookie::Cookie::build("mc_session", "").path("/").finish())
+        .cookie(
+            actix_web::cookie::Cookie::build("mc_session", "")
+                .path("/")
+                .http_only(true)
+                .same_site(actix_web::cookie::SameSite::Lax)
+                .max_age(actix_web::cookie::time::Duration::ZERO)
+                .expires(actix_web::cookie::time::OffsetDateTime::UNIX_EPOCH)
+                .finish(),
+        )
         .json(json!({"success": true}))
 }
 
@@ -6463,6 +6511,7 @@ fn fetch_github_release() -> Result<ManagerRelease, String> {
     let token = manager_github_token();
     let api = format!("https://api.github.com/repos/{}/releases/latest", MANAGER_REPO);
     let mut req = ureq::get(&api)
+        .timeout(std::time::Duration::from_secs(60))
         .set("User-Agent", "mc-web-manager")
         .set("Accept", "application/vnd.github+json");
     if let Some(t) = &token {
@@ -7239,44 +7288,64 @@ async fn install_manager_update(data: web::Data<AppState>, req: HttpRequest) -> 
     }
 }
 
-fn count_online_players(dir: &str) -> i64 {
-    let log_path = format!("{}/logs/latest.log", dir);
-    let content = match std::fs::read_to_string(&log_path) {
-        Ok(c) => c,
-        Err(_) => return 0,
+fn apply_player_line(line: &str, online: &mut std::collections::HashSet<String>) {
+    let name_before = |marker: &str| -> Option<String> {
+        let idx = line.find(marker)?;
+        let name = line[..idx].split_whitespace().last()?;
+        Some(name.to_string())
     };
-    let mut online: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for line in content.lines() {
-        if line.contains("joined the game") {
-            // Extract player name: "killertroll joined the game"
-            if let Some(idx) = line.find("joined the game") {
-                let before = &line[..idx];
-                // Find the last word before "joined"
-                let name = before.split_whitespace().last().unwrap_or("");
-                if !name.is_empty() {
-                    online.insert(name.to_string());
+    if line.contains("joined the game") {
+        if let Some(n) = name_before("joined the game") {
+            online.insert(n);
+        }
+    } else if line.contains("left the game") {
+        if let Some(n) = name_before("left the game") {
+            online.remove(&n);
+        }
+    } else if line.contains("lost connection") {
+        // "killertroll lost connection: ..."
+        if let Some(n) = name_before("lost connection") {
+            online.remove(&n);
+        }
+    }
+}
+
+/// Per log file: (inode, bytes read so far, players online at that point).
+type PlayerScan = (u64, u64, std::collections::HashSet<String>);
+static PLAYER_SCANS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, PlayerScan>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Players online, from latest.log. Only the part written since the last call
+/// is read, so a long-running server's big log isn't re-read on every refresh.
+fn count_online_players(dir: &str) -> i64 {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
+    let log_path = format!("{}/logs/latest.log", dir);
+    let Ok(mut f) = std::fs::File::open(&log_path) else {
+        PLAYER_SCANS.lock().unwrap_or_else(|e| e.into_inner()).remove(&log_path);
+        return 0;
+    };
+    let Ok(meta) = f.metadata() else { return 0 };
+    let (ino, len) = (meta.ino(), meta.len());
+    let mut scans = PLAYER_SCANS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = scans.entry(log_path).or_insert_with(|| (ino, 0, Default::default()));
+    if entry.0 != ino || len < entry.1 {
+        // a new log (server restarted, or rotated): start over
+        *entry = (ino, 0, Default::default());
+    }
+    if len > entry.1 && f.seek(SeekFrom::Start(entry.1)).is_ok() {
+        let mut buf = Vec::new();
+        if f.take(len - entry.1).read_to_end(&mut buf).is_ok() {
+            // only whole lines; a half-written last line is read next time
+            if let Some(end) = buf.iter().rposition(|b| *b == b'\n') {
+                for line in String::from_utf8_lossy(&buf[..=end]).lines() {
+                    apply_player_line(line, &mut entry.2);
                 }
-            }
-        } else if line.contains("left the game") {
-            if let Some(idx) = line.find("left the game") {
-                let before = &line[..idx];
-                let name = before.split_whitespace().last().unwrap_or("");
-                if !name.is_empty() {
-                    online.remove(name);
-                }
-            }
-        } else if line.contains("lost connection") {
-            // "killertroll lost connection: ..."
-            if let Some(idx) = line.find("lost connection") {
-                let before = &line[..idx];
-                let name = before.split_whitespace().last().unwrap_or("");
-                if !name.is_empty() {
-                    online.remove(name);
-                }
+                entry.1 += end as u64 + 1;
             }
         }
     }
-    online.len() as i64
+    entry.2.len() as i64
 }
 
 async fn get_server(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
@@ -7342,11 +7411,7 @@ fn remove_server_files(dir: &std::path::Path) -> bool {
         eprintln!("[delete] refusing to remove {} (not inside {})", canonical.display(), base.display());
         return false;
     }
-    if let Ok(pid_content) = std::fs::read_to_string(canonical.join("server.pid")) {
-        if let Ok(pid) = pid_content.trim().parse::<i32>() {
-            kill_pid_force(pid);
-        }
-    }
+    kill_stale_server_pid(&canonical);
     match std::fs::remove_dir_all(&canonical) {
         Ok(_) => true,
         Err(e) => {
@@ -7371,6 +7436,10 @@ async fn delete_server(data: web::Data<AppState>, path: web::Path<String>, http_
         }
         removed
     };
+    if removed.is_some() {
+        data.server_output.write().await.remove(&server_id);
+        data.creation_progress.lock().unwrap_or_else(|e| e.into_inner()).remove(&server_id);
+    }
     match removed {
         Some(config) => {
             let dir = config.directory.clone();
@@ -7408,6 +7477,14 @@ async fn batch_delete_servers(data: web::Data<AppState>, req: web::Json<serde_js
             }
         }
         let _ = save_servers_to_disk(&servers);
+    }
+    {
+        let mut out = data.server_output.write().await;
+        let mut prog = data.creation_progress.lock().unwrap_or_else(|e| e.into_inner());
+        for id in &deleted {
+            out.remove(id);
+            prog.remove(id);
+        }
     }
     // Disk work happens after the lock is gone.
     let _ = web::block(move || {
@@ -9474,7 +9551,7 @@ async fn set_backup_config(data: web::Data<AppState>, path: web::Path<String>, b
 
 // ============ File Upload/Download ============
 
-async fn download_file(data: web::Data<AppState>, path: web::Path<(String, String)>) -> impl Responder {
+async fn download_file(data: web::Data<AppState>, path: web::Path<(String, String)>, req: HttpRequest) -> HttpResponse {
     let (server_id, file_name) = path.into_inner();
     let file_path = {
         let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
@@ -9486,27 +9563,36 @@ async fn download_file(data: web::Data<AppState>, path: web::Path<(String, Strin
             None => return HttpResponse::NotFound().body("Server not found"),
         }
     };
-    let read_result = tokio::task::spawn_blocking(move || std::fs::read(&file_path))
-        .await
-        .unwrap_or(Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")));
-    match read_result {
-        Ok(contents) => {
-                    let content_type = if file_name.ends_with(".txt") || file_name.ends_with(".json") || file_name.ends_with(".yml") || file_name.ends_with(".yaml") || file_name.ends_with(".properties") || file_name.ends_with(".toml") || file_name.ends_with(".cfg") || file_name.ends_with(".conf") || file_name.ends_with(".log") {
-                        "text/plain; charset=utf-8"
-                    } else if file_name.ends_with(".zip") {
-                        "application/zip"
-                    } else if file_name.ends_with(".jar") {
-                        "application/java-archive"
-                    } else {
-                        "application/octet-stream"
-                    };
-                    HttpResponse::Ok()
-                        .insert_header(("Content-Disposition", format!("attachment; filename=\"{}\" ", file_name)))
-                        .content_type(content_type)
-                        .body(contents)
-                }
-        Err(_) => HttpResponse::NotFound().body("File not found"),
+    if !file_path.is_file() {
+        return HttpResponse::NotFound().body("File not found");
     }
+    // Streamed from disk (and resumable): a multi-GB backup must not be read
+    // into the panel's memory.
+    let base = file_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
+    let opened = tokio::task::spawn_blocking(move || actix_files::NamedFile::open(&file_path)).await;
+    let file = match opened {
+        Ok(Ok(f)) => f,
+        _ => return HttpResponse::NotFound().body("File not found"),
+    };
+    let lower = file_name.to_ascii_lowercase();
+    let text = [".txt", ".json", ".yml", ".yaml", ".properties", ".toml", ".cfg", ".conf", ".log"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let mime: actix_web::mime::Mime = if text {
+        actix_web::mime::TEXT_PLAIN_UTF_8
+    } else if lower.ends_with(".zip") {
+        "application/zip".parse().unwrap_or(actix_web::mime::APPLICATION_OCTET_STREAM)
+    } else if lower.ends_with(".jar") {
+        "application/java-archive".parse().unwrap_or(actix_web::mime::APPLICATION_OCTET_STREAM)
+    } else {
+        actix_web::mime::APPLICATION_OCTET_STREAM
+    };
+    file.set_content_type(mime)
+        .set_content_disposition(actix_web::http::header::ContentDisposition {
+            disposition: actix_web::http::header::DispositionType::Attachment,
+            parameters: vec![actix_web::http::header::DispositionParam::Filename(base)],
+        })
+        .into_response(&req)
 }
 
 #[derive(Deserialize)]
@@ -9921,6 +10007,46 @@ mod tests {
     }
 
     #[test]
+    fn players_are_counted_from_new_log_lines_only() {
+        let d = std::env::temp_dir().join(format!("msm-players-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("logs")).unwrap();
+        let log = d.join("logs/latest.log");
+        let dir = d.to_string_lossy().to_string();
+        std::fs::write(&log, "[12:00:00] [Server thread/INFO]: Alice joined the game\n[12:00:01] [Server thread/INFO]: Bob joined the game\n").unwrap();
+        assert_eq!(super::count_online_players(&dir), 2);
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        f.write_all(b"[12:01:00] [Server thread/INFO]: Bob left the game\n[12:01:01] [Server thread/INFO]: Carol joi").unwrap();
+        assert_eq!(super::count_online_players(&dir), 1);
+        f.write_all(b"ned the game\n").unwrap();
+        assert_eq!(super::count_online_players(&dir), 2);
+        // a new log after a restart starts from zero
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&log, "[13:00:00] [Server thread/INFO]: Starting minecraft server\n").unwrap();
+        assert_eq!(super::count_online_players(&dir), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stale_pid_files_never_kill_strangers() {
+        let d = std::env::temp_dir().join(format!("msm-pid-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // our own pid, and init: neither runs in this folder
+        assert!(!super::pid_runs_in(std::process::id() as i32, &d));
+        assert!(!super::pid_runs_in(1, &d));
+        std::fs::write(d.join("server.pid"), std::process::id().to_string()).unwrap();
+        assert!(!super::kill_stale_server_pid(&d));
+        assert!(!d.join("server.pid").exists());
+        // a real child whose working folder is the server folder is recognised
+        let mut c = std::process::Command::new("sleep").arg("30").current_dir(&d).spawn().unwrap();
+        assert!(super::pid_runs_in(c.id() as i32, &d));
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(!super::server_directory_is_valid("./definitely-not-here"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn launch_targets_stay_inside_the_server_dir() {
         assert!(is_safe_relative_path("start.sh"));
         assert!(is_safe_relative_path("server.jar"));
@@ -9937,9 +10063,10 @@ mod tests {
     fn server_directories_stay_under_servers() {
         std::fs::create_dir_all("./servers/anything").unwrap();
         // canonicalize() resolves symlinks, so the directory must exist
-        assert!(server_directory_is_valid("./servers"));
+        // the servers folder itself holds every server: never one server's folder
+        assert!(!server_directory_is_valid("./servers"));
         assert!(server_directory_is_valid("./servers/anything"));
-        assert!(server_directory_is_valid("./servers/../servers"));
+        assert!(!server_directory_is_valid("./servers/../servers"));
         assert!(!server_directory_is_valid("."));
         assert!(!server_directory_is_valid("/"));
         assert!(!server_directory_is_valid("/tmp"));
