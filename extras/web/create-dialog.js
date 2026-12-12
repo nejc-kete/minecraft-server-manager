@@ -4,7 +4,7 @@
  *  - folder preview under the name (same id rule the panel uses), Enter to create
  *  - short description under Server type
  *  - optional loader version for Fabric/Forge (sent as loader_version)
- *  - memory dropdown with this machine's RAM; low-disk warning
+ *  - memory as a whole number of GB (the G is fixed); low-disk warning
  *  - Minecraft EULA checkbox that must be ticked before creating
  */
 (function () {
@@ -19,10 +19,25 @@
     curseforge: 'Installs a whole modpack by its CurseForge ID.',
     manual: 'Upload your own server .zip.'
   };
-  var MEMORY = ['1G', '2G', '3G', '4G', '6G', '8G'];
+  var machineGb = 0; // filled from /system/stats; 0 = unknown
   var LABEL_CSS = 'display:block;margin-bottom:0.3rem;color:var(--text-muted);font-size:0.85rem;';
   var HINT_CSS = 'font-size:0.78rem;color:var(--text-muted);margin-top:0.3rem;';
   var ERR_CSS = 'font-size:0.8rem;color:var(--accent-red);margin-top:0.3rem;';
+
+  // Same look as the panel's own server-list checkboxes (dark box, green tick).
+  function addStyle() {
+    if (document.getElementById('msmCreateCss')) return;
+    var st = document.createElement('style');
+    st.id = 'msmCreateCss';
+    st.textContent =
+      '#createEula{appearance:none;-webkit-appearance:none;flex:none;width:19px;height:19px;margin:0;border:2px solid var(--border);border-radius:6px;background:var(--bg-dark);cursor:pointer;position:relative;transition:border-color .15s,background .15s,box-shadow .15s,transform .1s}' +
+      '#createEula:hover{border-color:var(--accent-green);background:rgba(34,197,94,.08)}' +
+      '#createEula:active{transform:scale(.92)}' +
+      '#createEula:checked{background:var(--accent-green);border-color:var(--accent-green);box-shadow:0 0 0 3px rgba(34,197,94,.18)}' +
+      '#createEula:checked::after{content:"";position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid #020617;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}' +
+      '#createEula:focus-visible{outline:2px solid rgba(34,197,94,.55);outline-offset:2px}';
+    document.head.appendChild(st);
+  }
 
   function el(tag, css, text) {
     var d = document.createElement(tag);
@@ -96,18 +111,40 @@
     var permBlock = blockOf(perm);
     relabel(memBlock, 'Memory');
     relabel(permBlock, 'Permission level');
-    var sel = el('select', mem.style.cssText);
-    sel.id = 'createMemory';
-    var current = (mem.value || '2G').trim().toUpperCase();
-    MEMORY.forEach(function (v) {
-      var o = el('option', '', v.replace('G', ' GB'));
-      o.value = v;
-      if (v === current) o.selected = true;
-      sel.appendChild(o);
-    });
-    mem.replaceWith(sel);
+    // Memory: type a whole number, the "G" is fixed. The panel's own submit
+    // reads #createMemory, so a hidden field carries "<n>G".
+    var start = parseInt(mem.value, 10) || 2;
+    var memWrap = el('div', 'display:flex;align-items:stretch;');
+    var num = el('input', mem.style.cssText + 'border-top-right-radius:0;border-bottom-right-radius:0;min-width:0;');
+    num.type = 'text';
+    num.id = 'createMemoryNum';
+    num.inputMode = 'numeric';
+    num.autocomplete = 'off';
+    num.maxLength = 3;
+    num.value = String(start);
+    var unit = el('span', 'display:flex;align-items:center;padding:0 0.75rem;background:var(--bg-dark);border:1px solid var(--border);border-left:none;border-radius:0 4px 4px 0;color:var(--text-muted);', 'G');
+    memWrap.appendChild(num);
+    memWrap.appendChild(unit);
+    var hidden = el('input', '');
+    hidden.type = 'hidden';
+    hidden.id = 'createMemory';
+    hidden.value = start + 'G';
+    mem.replaceWith(memWrap);
+    memWrap.insertAdjacentElement('afterend', hidden);
     var memHint = el('div', HINT_CSS, '');
-    sel.insertAdjacentElement('afterend', memHint);
+    hidden.insertAdjacentElement('afterend', memHint);
+    var memErr = el('div', ERR_CSS, '');
+    memErr.id = 'createMemoryErr';
+    memHint.insertAdjacentElement('afterend', memErr);
+    num.addEventListener('input', function () {
+      var digits = num.value.replace(/[^0-9]/g, '');
+      if (digits !== num.value) num.value = digits;
+      hidden.value = (digits ? String(parseInt(digits, 10)) : '') + 'G';
+      memErr.textContent = '';
+    });
+    num.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); window.submitCreateServer(); }
+    });
     var row2 = el('div', 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 0.75rem;');
     memBlock.insertAdjacentElement('beforebegin', row2);
     row2.appendChild(memBlock);
@@ -115,8 +152,9 @@
 
     // EULA checkbox (required before creating)
     var eulaBox = el('div', 'margin-bottom:1rem;');
-    var eulaLabel = el('label', 'display:flex;gap:0.5rem;align-items:flex-start;font-size:0.9rem;color:var(--text);cursor:pointer;');
-    var eula = el('input', 'margin-top:0.2rem;accent-color:var(--accent-green);');
+    addStyle();
+    var eulaLabel = el('label', 'display:inline-flex;gap:0.6rem;align-items:center;font-size:0.9rem;color:var(--text);cursor:pointer;');
+    var eula = el('input', '');
     eula.type = 'checkbox';
     eula.id = 'createEula';
     var eulaText = el('span', '');
@@ -149,7 +187,10 @@
     if (typeof window.apiFetch === 'function') {
       window.apiFetch('/system/stats').then(function (r) { return r.ok ? r.json() : null; }).then(function (s) {
         if (!s) return;
-        if (s.memory_total_gb) memHint.textContent = 'This machine has ' + Number(s.memory_total_gb).toFixed(1) + ' GB.';
+        if (s.memory_total_gb) {
+          machineGb = Number(s.memory_total_gb);
+          memHint.textContent = 'This machine has ' + machineGb.toFixed(1) + ' GB.';
+        }
         if (s.disk_percent >= 90 && s.disk_total_gb) {
           var free = Math.max(0, s.disk_total_gb - s.disk_used_gb);
           diskWarn.textContent = 'Disk is ' + Math.round(s.disk_percent) + '% full (' + free.toFixed(1) + ' GB free). Installing a new server may fail.';
@@ -189,6 +230,20 @@
           name.focus();
           return;
         }
+      }
+      var memNum = document.getElementById('createMemoryNum');
+      if (memNum) {
+        var memErr = document.getElementById('createMemoryErr');
+        var gb = parseInt(memNum.value, 10);
+        var msg = '';
+        if (!gb || gb < 1) msg = 'Enter the memory in GB, for example 4.';
+        else if (machineGb && gb > Math.floor(machineGb)) msg = 'This machine only has ' + machineGb.toFixed(1) + ' GB. Enter ' + Math.floor(machineGb) + ' or less.';
+        if (msg) {
+          if (memErr) memErr.textContent = msg;
+          memNum.focus();
+          return;
+        }
+        document.getElementById('createMemory').value = gb + 'G';
       }
       if (eula && !eula.checked) {
         var err = document.getElementById('createEulaErr');

@@ -44,12 +44,23 @@ keeps itself and the machine up to date.
 
 ## Install (Debian / Ubuntu)
 
-Download `minepanel-installer-<version>.zip` from the
+One line, on the server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nejc-kete/minecraft-server-manager/main/scripts/bootstrap.sh | sudo bash
+```
+
+It downloads the newest release's installer, checks it against the SHA-256
+published with it (and stops if it doesn't match), and runs it. Installer
+options go between `sudo` and `bash`, for example
+`| sudo MSM_ALLOW_COUNTRIES="SI" bash`.
+
+Or by hand: download `minepanel-installer-<version>.zip` from the
 [latest release](https://github.com/nejc-kete/minecraft-server-manager/releases/latest)
 and run its installer:
 
 ```bash
-unzip minepanel-installer-0.1.0.zip -d minepanel && cd minepanel
+unzip minepanel-installer-0.1.1.zip -d minepanel && cd minepanel
 sudo bash scripts/install.sh
 ```
 
@@ -74,8 +85,9 @@ Run the extras again after updating to a new release, to get its page and
 web-server changes: `sudo bash scripts/install-extras.sh`. Remove them with
 `sudo bash scripts/install-extras.sh --uninstall` (the panel stays).
 
-Without the zip, `scripts/bootstrap.sh` downloads and runs it:
-`MC_INSTALL_URL=<address of the installer zip> bash scripts/bootstrap.sh`.
+`scripts/bootstrap.sh` can also install a zip from elsewhere:
+`MC_INSTALL_URL=<address> MC_INSTALL_SHA256=<its SHA-256>` (the checksum is
+checked when given).
 
 ### First sign-in
 
@@ -227,8 +239,8 @@ Config tab:
 |---|---|
 | 1.12 and older | 8 |
 | 1.13 – 1.16 | 11 |
-| 1.17 – 1.20 | 17 |
-| 1.21 and newer | 21 |
+| 1.17 – 1.20.4 | 17 |
+| 1.20.5 and newer | 21 |
 | 26 and newer | 25 |
 
 `/opt/mc-web-manager/switch-java.sh 8|11|17|21` (run as root) changes the

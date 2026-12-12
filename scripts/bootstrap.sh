@@ -1,70 +1,82 @@
 #!/bin/bash
 #
-# One-line installer for Minecraft Server Manager
-# Usage: curl -fsSL <URL>/bootstrap.sh | sudo bash
-#        or: wget -qO- <URL>/bootstrap.sh | sudo bash
+# Minepanel one-line installer (Debian / Ubuntu):
 #
-set -euo pipefail
+#   curl -fsSL https://raw.githubusercontent.com/nejc-kete/minecraft-server-manager/main/scripts/bootstrap.sh | sudo bash
+#
+# Downloads the newest release's installer zip, checks it against the SHA-256
+# published with it, unpacks it and runs scripts/install.sh.
+#
+# Options (environment variables, e.g. `| sudo MSM_ALLOW_COUNTRIES="SI" bash`):
+#   MC_INSTALL_URL     install from this zip instead of the newest release
+#   MC_INSTALL_SHA256  its expected SHA-256 (checked when given)
+#   MC_RELEASE_BASE    where the newest release lives (default: GitHub)
+#   plus every option of scripts/install.sh, such as MSM_SKIP_EXTRAS,
+#   MSM_ALLOW_COUNTRIES and MSM_AUTO_UPDATES.
+#
+# Everything runs inside main(), so bash has read the whole script before
+# anything starts: safe to pipe into bash.
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+main() {
+    set -euo pipefail
+    local RED='\033[0;31m' GREEN='\033[0;32m' NC='\033[0m'
+    log() { echo -e "${GREEN}[INFO]${NC} $1"; }
+    err() { echo -e "${RED}[ERROR]${NC} $1" >&2; exit 1; }
 
-log()  { echo -e "${GREEN}[INFO]${NC} $1"; }
-warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
-err()  { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
+    [ "$EUID" -eq 0 ] || err "Please run as root: curl -fsSL <url>/bootstrap.sh | sudo bash"
 
-if [ "$EUID" -ne 0 ]; then
-    err "Please run as root: curl -fsSL <URL>/bootstrap.sh | sudo bash"
-fi
+    local base="${MC_RELEASE_BASE:-https://github.com/nejc-kete/minecraft-server-manager/releases/latest/download}"
+    local url="${MC_INSTALL_URL:-}" want="${MC_INSTALL_SHA256:-}"
+    # the default source is GitHub over HTTPS only
+    local secure=()
+    [ -z "${MC_RELEASE_BASE:-}" ] && secure=(--proto '=https' --tlsv1.2)
 
-# Download URL (override with env var)
-DOWNLOAD_URL="${MC_INSTALL_URL:-}"
-TMP_DIR="/tmp/mc-installer-$$"
-mkdir -p "$TMP_DIR"
-
-# If no URL provided, check local files
-if [ -z "$DOWNLOAD_URL" ]; then
-    # Check if zip exists in current directory
-    ZIP_FILE=$(ls ./*.zip 2>/dev/null | head -1 || true)
-    if [ -n "$ZIP_FILE" ]; then
-        log "Found local zip: $ZIP_FILE"
-        cp "$ZIP_FILE" "$TMP_DIR/mc.zip"
-    else
-        err "No download URL or local zip found.\nUsage: MC_INSTALL_URL=https://your-url/9.0.zip curl -fsSL <bootstrap-url> | sudo bash\nOr run from a directory containing the zip file."
+    # a minimal system may lack these
+    local need=""
+    for tool in curl unzip sha256sum; do
+        command -v "$tool" >/dev/null 2>&1 || need="$need $tool"
+    done
+    if [ -n "$need" ]; then
+        log "Installing:$need"
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq </dev/null
+        apt-get install -y -qq curl unzip ca-certificates coreutils </dev/null >/dev/null
     fi
-else
-    log "Downloading from $DOWNLOAD_URL..."
-    if command -v curl &>/dev/null; then
-        curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/mc.zip"
-    elif command -v wget &>/dev/null; then
-        wget -q "$DOWNLOAD_URL" -O "$TMP_DIR/mc.zip"
+
+    # not local: the EXIT trap runs after main() has returned
+    MINEPANEL_TMP="$(mktemp -d /tmp/minepanel-install.XXXXXX)"
+    trap 'rm -rf "$MINEPANEL_TMP"' EXIT
+    local tmp="$MINEPANEL_TMP"
+
+    if [ -z "$url" ]; then
+        url="$base/minepanel-installer.zip"
+        log "Downloading the newest Minepanel installer..."
+        curl -fsSL "${secure[@]}" --retry 3 -o "$tmp/minepanel.zip" "$url" \
+            || err "Download failed: $url"
+        curl -fsSL "${secure[@]}" --retry 3 -o "$tmp/minepanel.zip.sha256" "$url.sha256" \
+            || err "Couldn't get the installer's checksum ($url.sha256), so it can't be checked. Nothing was installed."
+        want="$(awk '{print $1; exit}' "$tmp/minepanel.zip.sha256")"
+        [ -n "$want" ] || err "The installer's checksum file is empty. Nothing was installed."
     else
-        err "Neither curl nor wget found."
+        log "Downloading $url..."
+        curl -fsSL --retry 3 -o "$tmp/minepanel.zip" "$url" || err "Download failed: $url"
     fi
-fi
+    [ -s "$tmp/minepanel.zip" ] || err "The download is empty."
 
-# Verify download
-if [ ! -f "$TMP_DIR/mc.zip" ] || [ ! -s "$TMP_DIR/mc.zip" ]; then
-    err "Download failed or file is empty."
-fi
+    if [ -n "$want" ]; then
+        local got
+        got="$(sha256sum "$tmp/minepanel.zip" | awk '{print $1}')"
+        [ "${got,,}" = "${want,,}" ] || err "Checksum mismatch: expected $want, got $got. Nothing was installed."
+        log "Checksum OK"
+    fi
 
-log "Extracting..."
-cd "$TMP_DIR"
-unzip -qo mc.zip -d extract 2>/dev/null || { mkdir -p extract; unzip -qo mc.zip -d extract; }
+    log "Unpacking..."
+    unzip -qo "$tmp/minepanel.zip" -d "$tmp/pkg" || err "The download isn't a valid zip."
+    [ -f "$tmp/pkg/scripts/install.sh" ] || err "scripts/install.sh not found in the installer."
 
-# Find install.sh
-INSTALL_SCRIPT=$(find extract -name "install.sh" -type f | head -1)
-if [ -z "$INSTALL_SCRIPT" ]; then
-    err "install.sh not found in archive."
-fi
+    log "Running the installer..."
+    # stdin from /dev/null: with `curl | bash` it is the script itself
+    bash "$tmp/pkg/scripts/install.sh" </dev/null
+}
 
-log "Running installer..."
-chmod +x "$INSTALL_SCRIPT"
-bash "$INSTALL_SCRIPT"
-
-# Cleanup
-rm -rf "$TMP_DIR"
-log "Installation complete!"
+main "$@"

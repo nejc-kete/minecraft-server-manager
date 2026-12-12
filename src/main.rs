@@ -3189,19 +3189,24 @@ fn install_loader(
         return Err(format!("{} installer failed (exit {}): {} {}", loader, output.status, err.trim(), out.trim()));
     }
 
-    // Forge/NeoForge leave either a universal jar or a run.sh.
-    let entries: Vec<String> = std::fs::read_dir(&abs_dir)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    let jar = entries
-        .iter()
-        .find(|n| n.ends_with(".jar") && n.starts_with(loader) && !n.contains("installer"))
-        .cloned();
-    let target = match jar {
-        Some(j) => j,
-        None => return Err(format!("{} installer produced no server jar", loader)),
+    // Forge 1.17+ and NeoForge leave run.sh (memory goes in user_jvm_args.txt);
+    // older Forge leaves a universal jar.
+    let target = if abs_dir.join("run.sh").is_file() {
+        "run.sh".to_string()
+    } else {
+        let entries: Vec<String> = std::fs::read_dir(&abs_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        let jar = entries
+            .iter()
+            .find(|n| n.ends_with(".jar") && n.starts_with(loader) && !n.contains("installer"))
+            .cloned();
+        match jar {
+            Some(j) => j,
+            None => return Err(format!("{} installer produced no server jar or run.sh", loader)),
+        }
     };
     write_start_script(std::path::Path::new(server_dir), &target, mem, java_label);
     Ok(())
@@ -3544,7 +3549,14 @@ pub async fn create_server(
                 update_check_interval_minutes: None,
                 backup_retention_count: Some(5),
                 max_logs: Some(10),
-                launch_target: None,
+                launch_target: if !install_failed
+                    && std::path::Path::new(&server_dir_clone).join("run.sh").is_file()
+                    && start_script_is_ours(std::path::Path::new(&server_dir_clone))
+                {
+                    Some("run.sh".to_string())
+                } else {
+                    None
+                },
             };
 
             {
@@ -3683,20 +3695,25 @@ pub async fn create_server(
 // ============ Server Jar Download Helpers ============
 
 fn default_java_for_mc_version(mc_version: &str) -> &'static str {
-    let parts: Vec<&str> = mc_version.split('.').collect();
-    let major: u64 = parts.first().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let minor: u64 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    // "1.20.5", "1.21", "1.20.6-rc1" -> numbers; anything after a '-' or ' '
+    // (pre-releases, labels) is ignored.
+    let clean = mc_version.trim().split(['-', ' ']).next().unwrap_or("");
+    let parts: Vec<u64> = clean.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    let major = parts.first().copied().unwrap_or(1);
+    let minor = parts.get(1).copied().unwrap_or(0);
+    let patch = parts.get(2).copied().unwrap_or(0);
 
-    // Minecraft 1.12 and below → Java 8
-    // Minecraft 1.13 - 1.16 → Java 11
-    // Minecraft 1.17 - 1.20.4 → Java 17
-    // Minecraft 1.20.5+ → Java 21
-    // Minecraft 26+ → Java 25
+    // Minecraft 1.12 and below -> Java 8
+    // Minecraft 1.13 - 1.16    -> Java 11
+    // Minecraft 1.17 - 1.20.4  -> Java 17
+    // Minecraft 1.20.5 and up  -> Java 21
+    // Minecraft 26 and up      -> Java 25
     if major == 1 {
         match minor {
-            1..=12 => "8",
+            0..=12 => "8",
             13..=16 => "11",
-            17..=20 => "17",
+            17..=19 => "17",
+            20 if patch <= 4 => "17",
             _ => "21",
         }
     } else if major >= 26 {
@@ -3727,6 +3744,9 @@ pub fn valid_memory(m: &str) -> bool {
 
 fn write_start_script(dir: &std::path::Path, target: &str, memory: &str, java_override: &str) -> String {
     let mem = if valid_memory(memory) { memory } else { "2G" };
+    if target == "run.sh" {
+        set_user_jvm_memory(dir, mem);
+    }
     let body = if target.ends_with(".sh") {
         // Forge run.sh: put the right Java on PATH and point JAVA_HOME at the JDK
         // root - the parent of bin, NOT bin itself.
@@ -3761,6 +3781,111 @@ fn write_start_script(dir: &std::path::Path, target: &str, memory: &str, java_ov
     let _ = std::fs::write(&path, &script);
     let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     script
+}
+
+/// Forge's run.sh takes its memory from user_jvm_args.txt; without -Xmx there
+/// Java picks a quarter of the machine's RAM and ignores the panel's setting.
+fn set_user_jvm_memory(dir: &std::path::Path, mem: &str) {
+    let p = dir.join("user_jvm_args.txt");
+    let old = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut lines: Vec<&str> = old
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("-Xmx"))
+        .collect();
+    let xmx = format!("-Xmx{}", mem);
+    lines.push(&xmx);
+    let _ = std::fs::write(&p, lines.join("\n") + "\n");
+}
+
+/// Mod IDs that failed because they are client-only ("invalid dist
+/// DEDICATED_SERVER"), read from a crashed run's latest.log.
+fn client_only_failures(log: &str) -> Vec<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(rest) = l.split("Failed to create mod instance. ModID: ").nth(1) else { continue };
+        let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        if id.is_empty() || id.len() > 64 {
+            continue;
+        }
+        let client = lines[i + 1..lines.len().min(i + 4)]
+            .iter()
+            .take_while(|n| !n.contains("Failed to create mod instance"))
+            .chain(std::iter::once(l))
+            .any(|n| n.contains("invalid dist DEDICATED_SERVER"));
+        if client && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The `modId`s a mod jar declares in META-INF/mods.toml (Forge/NeoForge).
+fn jar_mod_ids(jar: &std::path::Path) -> Vec<String> {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(jar) else { return vec![] };
+    let Ok(mut z) = zip::ZipArchive::new(f) else { return vec![] };
+    let mut text = String::new();
+    for name in ["META-INF/mods.toml", "META-INF/neoforge.mods.toml"] {
+        if let Ok(mut e) = z.by_name(name) {
+            if e.size() > 1 << 20 {
+                return vec![];
+            }
+            let _ = e.read_to_string(&mut text);
+            break;
+        }
+    }
+    // Only the [[mods]] part; dependency blocks name other mods.
+    let head = text.split("[[dependencies").next().unwrap_or("");
+    head.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            if k.trim() != "modId" {
+                return None;
+            }
+            Some(v.trim().trim_matches('"').trim_matches('\'').to_string())
+        })
+        .collect()
+}
+
+/// After a crash: move client-only mods that broke the server out of mods/
+/// into mods-client-only/. Returns "modid (file)" for each one moved.
+fn disable_client_only_mods(dir: &std::path::Path) -> Vec<String> {
+    let Ok(log) = std::fs::read(dir.join("logs").join("latest.log")) else { return vec![] };
+    let ids = client_only_failures(&String::from_utf8_lossy(&log));
+    if ids.is_empty() {
+        return vec![];
+    }
+    let mods = dir.join("mods");
+    let off = dir.join("mods-client-only");
+    let mut moved = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&mods) else { return vec![] };
+    for e in rd.filter_map(|e| e.ok()) {
+        let p = e.path();
+        let is_jar = p.extension().map(|x| x == "jar").unwrap_or(false);
+        if !is_jar || !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        if let Some(id) = jar_mod_ids(&p).into_iter().find(|m| ids.contains(m)) {
+            let _ = std::fs::create_dir_all(&off);
+            if std::fs::rename(&p, off.join(e.file_name())).is_ok() {
+                moved.push(format!("{} ({})", id, e.file_name().to_string_lossy()));
+            }
+        }
+    }
+    moved
+}
+
+/// A crash report written after `since` (unix seconds) and at least `settle`
+/// seconds ago: the server crashed but its Java process may still be hanging.
+fn crash_report_since(dir: &std::path::Path, since: i64, settle: u64) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir.join("crash-reports")) else { return false };
+    let now = std::time::SystemTime::now();
+    rd.filter_map(|e| e.ok()).any(|e| {
+        let Ok(m) = e.metadata().and_then(|m| m.modified()) else { return false };
+        let secs = m.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        secs > since && now.duration_since(m).map(|d| d.as_secs() >= settle).unwrap_or(false)
+    })
 }
 
 fn sha1_hex(data: &[u8]) -> String {
@@ -5075,17 +5200,55 @@ async fn main() -> std::io::Result<()> {
     {
         let crash_state = state.clone();
         tokio::spawn(async move {
+            let mut restarts: HashMap<String, Vec<std::time::Instant>> = HashMap::new();
+            let mut gave_up: std::collections::HashSet<String> = std::collections::HashSet::new();
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                let errored: Vec<String> = {
+                // Forge can write a crash report and then hang instead of exiting,
+                // so the panel would show it as running forever.
+                let running: Vec<(String, i32, std::path::PathBuf, i64)> = {
+                    let servers = crash_state.servers.read().unwrap_or_else(|e| e.into_inner());
+                    servers
+                        .iter()
+                        .filter(|(_, s)| s.status == ServerStatus::Running)
+                        .filter_map(|(id, s)| Some((id.clone(), s.pid?, s.directory.clone(), s.started_timestamp?)))
+                        .collect()
+                };
+                for (id, pid, dir, since) in running {
+                    let hung = tokio::task::spawn_blocking(move || crash_report_since(&dir, since, 20)).await.unwrap_or(false);
+                    if hung {
+                        eprintln!("[crash] {} wrote a crash report but did not exit; stopping it", id);
+                        kill_pid_force(pid);
+                    }
+                }
+                let errored: Vec<(String, std::path::PathBuf)> = {
                     let servers = crash_state.servers.read().unwrap_or_else(|e| e.into_inner());
                     servers
                         .iter()
                         .filter(|(_, s)| s.status == ServerStatus::Error && s.crash_detection)
-                        .map(|(id, _)| id.clone())
+                        .map(|(id, s)| (id.clone(), s.directory.clone()))
                         .collect()
                 };
-                for id in errored {
+                gave_up.retain(|id| errored.iter().any(|(e, _)| e == id));
+                for (id, dir) in errored {
+                    let moved = tokio::task::spawn_blocking(move || disable_client_only_mods(&dir)).await.unwrap_or_default();
+                    if !moved.is_empty() {
+                        eprintln!("[mods] {}: moved client-only mods to mods-client-only/: {}", id, moved.join(", "));
+                        gave_up.remove(&id);
+                    }
+                    let now = std::time::Instant::now();
+                    let times = restarts.entry(id.clone()).or_default();
+                    times.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(15 * 60));
+                    if moved.is_empty() && times.len() >= 3 {
+                        if gave_up.insert(id.clone()) {
+                            eprintln!("[crash] {} crashed 3 times in 15 minutes; not restarting it again until it is started by hand", id);
+                        }
+                        continue;
+                    }
+                    if gave_up.contains(&id) {
+                        continue;
+                    }
+                    times.push(now);
                     match launch_server(&crash_state, &id).await {
                         Ok(p) => eprintln!("[crash] restarted {} (pid {})", id, p),
                         Err((_, m)) => eprintln!("[crash] {} restart failed: {}", id, m),
@@ -9421,6 +9584,18 @@ mod tests {
     }
 
     #[test]
+    fn java_for_each_minecraft_version() {
+        for (mc, java) in [
+            ("1.7.10", "8"), ("1.12.2", "8"), ("1.13", "11"), ("1.16.5", "11"),
+            ("1.17", "17"), ("1.18.2", "17"), ("1.20", "17"), ("1.20.1", "17"), ("1.20.4", "17"),
+            ("1.20.5", "21"), ("1.20.6", "21"), ("1.20.6-rc1", "21"), ("1.21", "21"), ("1.21.4", "21"),
+            ("26.1", "25"), ("26.3", "25"),
+        ] {
+            assert_eq!(default_java_for_mc_version(mc), java, "Minecraft {}", mc);
+        }
+    }
+
+    #[test]
     fn memory_values_are_strict() {
         for ok in ["2G", "10g", "4096M", "512m"] {
             assert!(valid_memory(ok), "{}", ok);
@@ -9725,6 +9900,24 @@ mod tests {
         assert!(sanitize_server_id("   ").is_none());
         assert!(sanitize_server_id("").is_none());
         assert!(sanitize_server_id(&"x".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn client_only_failures_are_read_from_the_log() {
+        let log = "[main/ERROR] x\n[modloading-worker-0/ERROR] [net.minecraftforge.fml.javafmlmod.FMLModContainer/LOADING]: Failed to create mod instance. ModID: nolijium, class nolijium.G\njava.lang.RuntimeException: Attempted to load class net/minecraft/client/gui/screens/Screen for invalid dist DEDICATED_SERVER\n[x/ERROR] Failed to create mod instance. ModID: realmod, class a.B\njava.lang.NullPointerException\n[y/ERROR] Failed to create mod instance. ModID: ok_zoomer, class p.Q\njava.lang.RuntimeException: Attempted to load class net/minecraft/client/gui/screens/Screen for invalid dist DEDICATED_SERVER\n";
+        assert_eq!(super::client_only_failures(log), vec!["nolijium".to_string(), "ok_zoomer".to_string()]);
+        assert!(super::client_only_failures("Done (12.3s)!").is_empty());
+    }
+
+    #[test]
+    fn user_jvm_args_get_the_panel_memory() {
+        let d = std::env::temp_dir().join(format!("msm-jvm-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("user_jvm_args.txt"), "# comment\n-Xmx4G\n-XX:+UseG1GC\n").unwrap();
+        super::set_user_jvm_memory(&d, "10G");
+        let t = std::fs::read_to_string(d.join("user_jvm_args.txt")).unwrap();
+        assert_eq!(t, "# comment\n-XX:+UseG1GC\n-Xmx10G\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

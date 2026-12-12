@@ -49,7 +49,11 @@ jobs:
           cd pkg
           zip -qr "../minepanel-installer-${VERSION}.zip" .
           cd ..
-          ls -lh minepanel-installer-*.zip
+          # The same zip under a fixed name, with its checksum, for the
+          # one-line install: .../releases/latest/download/minepanel-installer.zip
+          cp "minepanel-installer-${VERSION}.zip" minepanel-installer.zip
+          sha256sum minepanel-installer.zip > minepanel-installer.zip.sha256
+          ls -lh minepanel-installer-*.zip minepanel-installer.zip*
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -57,6 +61,8 @@ jobs:
           files: |
             mc-web-manager-*-linux-amd64.zip
             minepanel-installer-*.zip
+            minepanel-installer.zip
+            minepanel-installer.zip.sha256
             manifest.json
           # Use release-notes/<tag>.md when it exists, otherwise GitHub's automatic notes.
           body_path: ${{ hashFiles(format('release-notes/{0}.md', github.ref_name)) != '' && format('release-notes/{0}.md', github.ref_name) || '' }}
