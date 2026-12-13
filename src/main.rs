@@ -2035,26 +2035,21 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             const input = document.getElementById('fileUploadInput');
             if (!input.files || input.files.length === 0) return;
             const file = input.files[0];
-            const reader = new FileReader();
-            reader.onload = async function(e) {
-                const base64 = e.target.result.split(',')[1];
-                const targetPath = currentPath ? currentPath + '/' + file.name : file.name;
-                try {
-                    const res = await apiFetch('/servers/' + serverId + '/upload', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({filename: targetPath, content: base64})
-                    });
-                    if (res.ok) {
-                        loadFiles(currentPath);
-                    } else {
-                        const data = await res.json();
-                        alert('Failed to upload: ' + (data.error || 'Unknown error'));
-                    }
-                } catch (err) { console.error('Failed to upload file:', err); }
-            };
-            reader.readAsDataURL(file);
             input.value = '';
+            const targetPath = currentPath ? currentPath + '/' + file.name : file.name;
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/upload-raw?path=' + encodeURIComponent(targetPath), {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/octet-stream'},
+                    body: file
+                });
+                if (res.ok) {
+                    loadFiles(currentPath);
+                } else {
+                    let data = {}; try { data = await res.json(); } catch (e) {}
+                    alert('Failed to upload: ' + (data.error || 'HTTP ' + res.status));
+                }
+            } catch (err) { alert('Failed to upload: ' + err); }
         }
 
         function handleDragOver(e) {
@@ -2111,27 +2106,22 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             }
             await Promise.all(promises);
             let uploaded = 0;
+            const failed = [];
             for (const f of files) {
-                const reader = new FileReader();
-                await new Promise((resolve) => {
-                    reader.onload = async function(ev) {
-                        const base64 = ev.target.result.split(',')[1];
-                        const targetPath = currentPath ? currentPath + '/' + f.path : f.path;
-                        try {
-                            const res = await apiFetch('/servers/' + serverId + '/upload', {
-                                method: 'POST',
-                                headers: {'Content-Type': 'application/json'},
-                                body: JSON.stringify({filename: targetPath, content: base64})
-                            });
-                            if (res.ok) uploaded++;
-                        } catch (err) { console.error('Upload error:', err); }
-                        resolve();
-                    };
-                    reader.readAsDataURL(f.file);
-                });
+                const targetPath = currentPath ? currentPath + '/' + f.path : f.path;
+                dz.textContent = 'Uploading ' + (uploaded + failed.length + 1) + ' of ' + files.length + ' · ' + f.path;
+                try {
+                    const res = await apiFetch('/servers/' + serverId + '/upload-raw?path=' + encodeURIComponent(targetPath), {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/octet-stream'},
+                        body: f.file
+                    });
+                    if (res.ok) uploaded++; else failed.push(f.path);
+                } catch (err) { failed.push(f.path); }
             }
             dz.textContent = 'Uploaded ' + uploaded + ' of ' + files.length + ' files';
-            setTimeout(() => { dz.textContent = 'Drag & drop files or folders here to upload'; }, 3000);
+            if (failed.length) alert(failed.length + ' files did not upload:\n' + failed.slice(0, 20).join('\n') + (failed.length > 20 ? '\n... and ' + (failed.length - 20) + ' more' : ''));
+            setTimeout(() => { dz.textContent = 'Drag & drop files or folders here to upload'; }, 5000);
             loadFiles(currentPath);
         }
 
@@ -3086,6 +3076,129 @@ fn parse_cf_manifest(json: &serde_json::Value) -> Option<CfManifest> {
 const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
+/// What a modpack install never replaces: the world, backups and the player
+/// lists. server.properties is merged instead (see merge_server_properties).
+const KEEP_ON_PACK_INSTALL: &[&str] = &[
+    "world", "world_nether", "world_the_end", "backups",
+    "whitelist.json", "ops.json", "banned-players.json", "banned-ips.json", "usercache.json",
+];
+
+/// Empty the server folder for a new pack version, keeping KEEP_ON_PACK_INSTALL.
+/// Returns the old server.properties so the owner's settings can be put back.
+fn clear_for_pack_install(server_dir: &str) -> Option<String> {
+    let old_props = std::fs::read_to_string(std::path::Path::new(server_dir).join("server.properties")).ok();
+    if let Ok(entries) = std::fs::read_dir(server_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if KEEP_ON_PACK_INSTALL.contains(&name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => { let _ = std::fs::remove_dir_all(&path); }
+                _ => { let _ = std::fs::remove_file(&path); }
+            }
+        }
+    }
+    old_props
+}
+
+/// Remove from the extracted pack anything the server already keeps, so the
+/// pack's empty whitelist.json etc. don't overwrite the owner's.
+fn drop_kept_from_pack(source_root: &str, server_dir: &str) {
+    for name in KEEP_ON_PACK_INSTALL {
+        if !std::path::Path::new(server_dir).join(name).exists() {
+            continue;
+        }
+        let p = std::path::Path::new(source_root).join(name);
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => { let _ = std::fs::remove_dir_all(&p); }
+            Ok(_) => { let _ = std::fs::remove_file(&p); }
+            Err(_) => {}
+        }
+    }
+}
+
+/// The owner's server.properties wins; keys only the new pack has are added.
+fn merge_server_properties(old: &str, new: &str) -> String {
+    fn key(l: &str) -> Option<String> {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with('!') {
+            return None;
+        }
+        t.split(['=', ':']).next().map(|k| k.trim().to_string())
+    }
+    let have: std::collections::HashSet<String> = old.lines().filter_map(key).collect();
+    let mut out: Vec<&str> = old.lines().collect();
+    for l in new.lines() {
+        if let Some(k) = key(l) {
+            if !have.contains(&k) {
+                out.push(l);
+            }
+        }
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+fn finish_pack_install(server_dir: &str, old_props: Option<String>) {
+    if let Some(old) = old_props {
+        let p = std::path::Path::new(server_dir).join("server.properties");
+        let new = std::fs::read_to_string(&p).unwrap_or_default();
+        let _ = std::fs::write(&p, merge_server_properties(&old, &new));
+    }
+}
+
+/// Some server packs wrap everything in one folder (e.g.
+/// `ServerfilesProject_Infinity_0.1_0.0.52.0/start.sh`). If `dir` holds just
+/// that one folder, move its contents up so start.sh, mods/ etc. sit at the
+/// top. Never unwraps a folder that is itself part of a server (mods, config…).
+/// `keep` lists top-level names that were there before extracting and are
+/// ignored (e.g. a world folder kept across an update).
+fn hoist_single_folder(dir: &std::path::Path, keep: &[&str]) {
+    const SERVER_DIRS: &[&str] = &[
+        "mods", "config", "defaultconfigs", "overrides", "world", "libraries", "kubejs",
+        "scripts", "resourcepacks", "datapacks", "plugins", "backups", "logs",
+    ];
+    for _ in 0..3 {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let entries: Vec<_> = rd
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n != "__MACOSX" && !keep.contains(&n.as_str())
+            })
+            .collect();
+        if entries.len() != 1 {
+            return;
+        }
+        let only = &entries[0];
+        let name = only.file_name().to_string_lossy().to_string();
+        if !only.file_type().map(|t| t.is_dir()).unwrap_or(false)
+            || SERVER_DIRS.contains(&name.to_ascii_lowercase().as_str())
+        {
+            return;
+        }
+        // Rename the wrapper first so a child with the same name cannot clash.
+        let wrapper = dir.join(format!(".msm-unwrap-{}", Uuid::new_v4().simple()));
+        if std::fs::rename(only.path(), &wrapper).is_err() {
+            return;
+        }
+        if let Ok(children) = std::fs::read_dir(&wrapper) {
+            for c in children.flatten() {
+                let to = dir.join(c.file_name());
+                if to.exists() {
+                    continue; // never overwrite something already at the top
+                }
+                let _ = std::fs::rename(c.path(), to);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&wrapper);
+        let _ = std::fs::remove_dir_all(dir.join("__MACOSX"));
+    }
+}
+
 /// Extract a zip without letting entries escape `dest` (path traversal) and
 /// without unpacking a zip bomb.
 fn extract_zip_safely(bytes: &[u8], dest: &str) -> Result<(), String> {
@@ -3298,6 +3411,7 @@ pub fn install_modpack(cf: &CurseForgeAPI, modpack_id: i32, server_dir: &str, se
     std::fs::write(&zip_path, &pack).map_err(|e| format!("Write error: {}", e))?;
     extract_zip_safely(&pack, server_dir)?;
     let _ = std::fs::remove_file(&zip_path);
+    hoist_single_folder(std::path::Path::new(server_dir), &[]);
 
     let _ = std::fs::write(format!("{}/eula.txt", server_dir), "eula=true\n");
 
@@ -5609,6 +5723,7 @@ async fn main() -> std::io::Result<()> {
             // File upload/download
             .route("/servers/{id}/download/{path:.*}", web::get().to(download_file))
             .route("/servers/{id}/upload", web::post().to(upload_file))
+            .route("/servers/{id}/upload-raw", web::post().to(upload_raw))
             .route("/servers/{id}/extract-zip", web::post().to(extract_zip))
             .route("/servers/{id}/mkdir", web::post().to(create_directory))
             // Discord integration
@@ -7779,8 +7894,18 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
 
     let mut name = String::new();
     let mut memory = "2G".to_string();
-    let mut zip_bytes: Option<Vec<u8>> = None;
     let mut zip_filename = String::new();
+    // The archive goes straight to a temp file: holding up to 2 GB in memory
+    // could get the panel killed on a small machine.
+    let tmp_zip = std::path::PathBuf::from(format!("./servers/.import-{}.zip", Uuid::new_v4().simple()));
+    struct RemoveOnDrop(std::path::PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = RemoveOnDrop(tmp_zip.clone());
+    let mut zip_len: usize = 0;
 
     while let Some(item) = payload.next().await {
         let mut field = match item {
@@ -7789,22 +7914,34 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
         };
         let cd = field.content_disposition().clone();
         let field_name = cd.get_name().unwrap_or("").to_string();
-        let mut buf = Vec::new();
-        while let Some(chunk) = field.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    if buf.len() + bytes.len() > MAX_IMPORT_BYTES {
-                        return HttpResponse::PayloadTooLarge().json(json!({"error": "The archive is over 2 GB"}));
-                    }
-                    buf.extend_from_slice(&bytes)
-                }
-                Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
-            }
-        }
         if field_name == "file" {
             zip_filename = cd.get_filename().unwrap_or("modpack.zip").to_string();
-            zip_bytes = Some(buf);
+            let mut out = match std::fs::File::create(&tmp_zip) {
+                Ok(f) => f,
+                Err(_) => return HttpResponse::InternalServerError().json(json!({"error": "Could not store the upload"})),
+            };
+            while let Some(chunk) = field.next().await {
+                let bytes = match chunk {
+                    Ok(b) => b,
+                    Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
+                };
+                zip_len += bytes.len();
+                if zip_len > MAX_IMPORT_BYTES {
+                    return HttpResponse::PayloadTooLarge().json(json!({"error": "The archive is over 2 GB"}));
+                }
+                if std::io::Write::write_all(&mut out, &bytes).is_err() {
+                    return HttpResponse::InternalServerError().json(json!({"error": "Could not store the upload (disk full?)"}));
+                }
+            }
         } else {
+            let mut buf = Vec::new();
+            while let Some(chunk) = field.next().await {
+                match chunk {
+                    Ok(bytes) if buf.len() + bytes.len() <= 4096 => buf.extend_from_slice(&bytes),
+                    Ok(_) => return HttpResponse::BadRequest().json(json!({"error": "Form field too long"})),
+                    Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
+                }
+            }
             let val = String::from_utf8_lossy(&buf).to_string();
             match field_name.as_str() {
                 "name" => name = val.trim().to_string(),
@@ -7814,10 +7951,9 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
         }
     }
 
-    let zip_bytes = match zip_bytes {
-        Some(b) if !b.is_empty() => b,
-        _ => return HttpResponse::BadRequest().json(json!({"error": "No zip file provided"})),
-    };
+    if zip_len == 0 {
+        return HttpResponse::BadRequest().json(json!({"error": "No zip file provided"}));
+    }
 
     if name.is_empty() {
         name = zip_filename.trim_end_matches(".zip").to_string();
@@ -7835,7 +7971,7 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
 
     {
         let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-        if servers.contains_key(&server_id) {
+        if servers.contains_key(&server_id) || server_dir.exists() {
             return HttpResponse::Conflict().json(json!({"error": "A server with that name already exists"}));
         }
     }
@@ -7844,63 +7980,38 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
         return HttpResponse::InternalServerError().json(json!({"error": "Failed to create server directory"}));
     }
 
-    let cursor = std::io::Cursor::new(zip_bytes);
-    let mut archive = match zip::ZipArchive::new(cursor) {
-        Ok(a) => a,
-        Err(e) => {
+    // Unpacking a big archive takes a while: keep it off the request threads.
+    let dir_str = server_dir.to_string_lossy().to_string();
+    let (zip_path, d) = (tmp_zip.clone(), dir_str.clone());
+    let unpacked = web::block(move || -> Result<(String, String, Option<i32>), String> {
+        let f = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;
+        extract_zip_from(std::io::BufReader::new(f), &d)?;
+        // Exports of one server wrap it in a folder: move its contents up.
+        hoist_single_folder(std::path::Path::new(&d), &[]);
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.ends_with(".sh") && e.path().is_file() {
+                    let _ = std::fs::set_permissions(e.path(), std::os::unix::fs::PermissionsExt::from_mode(0o755));
+                }
+            }
+        }
+        let detected = detect_imported_server_type(&d);
+        ensure_start_script(&d);
+        Ok(detected)
+    })
+    .await;
+    let (server_type, version, curseforge_id) = match unpacked {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
             let _ = std::fs::remove_dir_all(&server_dir);
-            return HttpResponse::BadRequest().json(json!({"error": format!("Invalid zip: {}", e)}));
+            return HttpResponse::BadRequest().json(json!({"error": format!("Invalid archive: {}", e)}));
+        }
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&server_dir);
+            return HttpResponse::InternalServerError().json(json!({"error": "Import failed while unpacking"}));
         }
     };
-
-    // Detect a single top-level folder (produced by multi-server exports)
-    let mut root_prefix = String::new();
-    if !archive.is_empty() {
-        let top = archive.by_index(0).ok().and_then(|f| {
-            let n = f.name().map(|n| n.to_string()).unwrap_or_default();
-            let t = n.split('/').next().unwrap_or("").to_string();
-            if t.is_empty() || t == n { None } else { Some(t) }
-        });
-        if let Some(top) = top {
-            let prefix = format!("{}/", top);
-            let all_have = (0..archive.len()).all(|i| {
-                archive.by_index(i).map(|f| f.name().map(|n| n.starts_with(&prefix)).unwrap_or(false)).unwrap_or(false)
-            });
-            if all_have {
-                root_prefix = prefix;
-            }
-        }
-    }
-
-    for i in 0..archive.len() {
-        let mut file = match archive.by_index(i) {
-            Ok(f) => f,
-            Err(_) => continue,
-        };
-        let rel = match file.enclosed_name() {
-            Some(p) => p.to_string_lossy().to_string(),
-            None => continue,
-        };
-        let rel = rel.strip_prefix(&root_prefix).unwrap_or(&rel).to_string();
-        if rel.is_empty() {
-            continue;
-        }
-        let out_path = server_dir.join(&rel);
-        if file.is_dir() {
-            let _ = std::fs::create_dir_all(&out_path);
-        } else {
-            if let Some(parent) = out_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(mut out) = std::fs::File::create(&out_path) {
-                let _ = std::io::copy(&mut file, &mut out);
-            }
-        }
-    }
-
-    let dir_str = server_dir.to_string_lossy().to_string();
-    let (server_type, version, curseforge_id) = detect_imported_server_type(&dir_str);
-    ensure_start_script(&dir_str);
 
     let config = ServerConfig {
         id: server_id.clone(),
@@ -8422,21 +8533,8 @@ async fn perform_modpack_update(data: web::Data<AppState>, path: web::Path<Strin
                     // Ensure server dir exists
                     let _ = std::fs::create_dir_all(&server_dir);
 
-                    // Delete everything EXCEPT world folders (world, world_nether, world_the_end)
-                    if let Ok(entries) = std::fs::read_dir(&server_dir) {
-                        for entry in entries.flatten() {
-                            let name = entry.file_name().to_string_lossy().to_string();
-                            if name == "world" || name == "world_nether" || name == "world_the_end" {
-                                continue; // Skip world folders - leave untouched
-                            }
-                            let path = entry.path();
-                            if path.is_dir() {
-                                let _ = std::fs::remove_dir_all(&path);
-                            } else {
-                                let _ = std::fs::remove_file(&path);
-                            }
-                        }
-                    }
+                    // Delete everything except the world, backups and player lists
+                    let old_props = clear_for_pack_install(&server_dir);
 
                     // Extract zip to temp dir first, then copy to server dir (skipping world folders)
                     let temp_dir = format!("{}_extract_tmp", server_dir);
@@ -8457,12 +8555,15 @@ async fn perform_modpack_update(data: web::Data<AppState>, path: web::Path<Strin
                     }
 
                     // Copy from temp to server dir, skipping world folders and handling overrides/
+                    hoist_single_folder(std::path::Path::new(&temp_dir), &[]);
                     let has_overrides = std::path::Path::new(&format!("{}/overrides", temp_dir)).is_dir();
                     let source_root = if has_overrides {
                         format!("{}/overrides", temp_dir)
                     } else {
                         temp_dir.clone()
                     };
+
+                    drop_kept_from_pack(&source_root, &server_dir);
 
                     // Walk source_root and copy files to server_dir, skipping world folders
                     fn copy_dir_recursive(src: &str, dst: &str) {
@@ -8484,6 +8585,7 @@ async fn perform_modpack_update(data: web::Data<AppState>, path: web::Path<Strin
                         }
                     }
                     copy_dir_recursive(&source_root, &server_dir);
+                    finish_pack_install(&server_dir, old_props);
 
                     // Clean up temp dir
                     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -8496,6 +8598,11 @@ async fn perform_modpack_update(data: web::Data<AppState>, path: web::Path<Strin
                     if let Some(s) = servers.get_mut(&server_id) {
                         s.installed_file_id = Some(latest_file_id);
                         s.version = format!("curseforge-{}", resp_data.get("data").and_then(|d| d.get(0)).and_then(|f| f.get("displayName")).and_then(|n| n.as_str()).unwrap_or("Unknown"));
+                        if let Some((exec, startup)) = pack_launch_after_install(std::path::Path::new(&server_dir), &s.execution_command) {
+                            s.execution_command = exec;
+                            s.startup_file = startup;
+                            s.launch_target = None;
+                        }
                     }
                     let _ = save_servers_to_disk(&servers);
 
@@ -8581,21 +8688,8 @@ async fn install_modpack_version(data: web::Data<AppState>, path: web::Path<(Str
             // Ensure server dir exists
             let _ = std::fs::create_dir_all(&server_dir);
 
-            // Delete everything EXCEPT world folders (world, world_nether, world_the_end)
-            if let Ok(entries) = std::fs::read_dir(&server_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name == "world" || name == "world_nether" || name == "world_the_end" {
-                        continue; // Skip world folders - leave untouched
-                    }
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let _ = std::fs::remove_dir_all(&path);
-                    } else {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-            }
+            // Delete everything except the world, backups and player lists
+            let old_props = clear_for_pack_install(&server_dir);
 
             // Extract zip to temp dir first, then copy to server dir (skipping world folders)
             let temp_dir = format!("{}_extract_tmp", server_dir);
@@ -8616,12 +8710,15 @@ async fn install_modpack_version(data: web::Data<AppState>, path: web::Path<(Str
             }
 
             // Copy from temp to server dir, skipping world folders and handling overrides/
+            hoist_single_folder(std::path::Path::new(&temp_dir), &[]);
             let has_overrides = std::path::Path::new(&format!("{}/overrides", temp_dir)).is_dir();
             let source_root = if has_overrides {
                 format!("{}/overrides", temp_dir)
             } else {
                 temp_dir.clone()
             };
+
+            drop_kept_from_pack(&source_root, &server_dir);
 
             // Walk source_root and copy files to server_dir, skipping world folders
             fn copy_dir_recursive2(src: &str, dst: &str) {
@@ -8643,6 +8740,7 @@ async fn install_modpack_version(data: web::Data<AppState>, path: web::Path<(Str
                 }
             }
             copy_dir_recursive2(&source_root, &server_dir);
+            finish_pack_install(&server_dir, old_props);
 
             // Clean up temp dir
             let _ = std::fs::remove_dir_all(&temp_dir);
@@ -8676,6 +8774,14 @@ async fn install_modpack_version(data: web::Data<AppState>, path: web::Path<(Str
             if let Some(s) = servers.get_mut(&server_id) {
                 s.installed_file_id = Some(file_id);
                 s.version = format!("curseforge-{}", version_name);
+                // The folder now holds this version's files. If the pack ships its
+                // own start.sh, launch that: an earlier run.sh / jar target may no
+                // longer exist (the pack's script installs the loader itself).
+                if let Some((exec, startup)) = pack_launch_after_install(std::path::Path::new(&server_dir), &s.execution_command) {
+                    s.execution_command = exec;
+                    s.startup_file = startup;
+                    s.launch_target = None;
+                }
             }
             let _ = save_servers_to_disk(&servers);
 
@@ -8686,6 +8792,20 @@ async fn install_modpack_version(data: web::Data<AppState>, path: web::Path<(Str
 
         Err(e) => HttpResponse::InternalServerError().json(json!({"error": format!("Download failed: {}", e)})),
     }
+}
+
+/// After a modpack version is installed: when the pack brought its own start.sh
+/// (not one the panel generated) and the current launch target is missing or is
+/// not that script, return the new (execution_command, startup_file).
+fn pack_launch_after_install(dir: &std::path::Path, current_exec: &str) -> Option<(String, String)> {
+    if !dir.join("start.sh").is_file() || start_script_is_ours(dir) {
+        return None;
+    }
+    let cur = current_exec.trim().trim_start_matches("./");
+    if cur == "start.sh" {
+        return None;
+    }
+    Some(("./start.sh".to_string(), "start.sh".to_string()))
 }
 
 async fn get_update_config(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
@@ -9641,6 +9761,96 @@ async fn upload_file(data: web::Data<AppState>, path: web::Path<String>, body: w
     }
 }
 
+#[derive(Deserialize)]
+struct RawUploadQuery {
+    path: String,
+}
+
+/// Largest single file the file manager accepts.
+const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// POST /servers/{id}/upload-raw?path=<relative path>, body = the file's bytes.
+/// Streams to a temporary file next to the target and renames it into place,
+/// so the panel never holds the whole file in memory and an interrupted upload
+/// never leaves a half-written file behind.
+async fn upload_raw(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+    query: web::Query<RawUploadQuery>,
+    mut payload: web::Payload,
+    http_req: HttpRequest,
+) -> impl Responder {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    let dir = {
+        let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
+        match servers.get(&server_id) {
+            Some(s) => s.directory.clone(),
+            None => return HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+        }
+    };
+    let rel = query.path.trim_matches('/');
+    if rel.is_empty() {
+        return HttpResponse::BadRequest().json(json!({"error": "No file name given"}));
+    }
+    let target = match safe_resolve_path(std::path::Path::new(&dir), rel) {
+        Some(p) => p,
+        None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+    };
+    if target.is_dir() {
+        return HttpResponse::Conflict().json(json!({"error": "A folder with that name already exists"}));
+    }
+    let (parent, name) = match (target.parent(), target.file_name()) {
+        (Some(p), Some(n)) => (p.to_path_buf(), n.to_string_lossy().to_string()),
+        _ => return HttpResponse::BadRequest().json(json!({"error": "Invalid file name"})),
+    };
+    if let Err(e) = tokio::fs::create_dir_all(&parent).await {
+        return HttpResponse::InternalServerError().json(json!({"error": safe_error(e)}));
+    }
+    // Creating folders may have gone through a symlink made since the check.
+    match (std::fs::canonicalize(&parent), std::fs::canonicalize(&dir)) {
+        (Ok(p), Ok(b)) if p.starts_with(&b) => {}
+        _ => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
+    }
+
+    let tmp = parent.join(format!(".{}.upload-{}", name, Uuid::new_v4().simple()));
+    let mut file = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
+    };
+    let mut written: usize = 0;
+    let fail = |resp: HttpResponse, tmp: &std::path::Path| {
+        let _ = std::fs::remove_file(tmp);
+        resp
+    };
+    while let Some(chunk) = payload.next().await {
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(_) => return fail(HttpResponse::BadRequest().json(json!({"error": "Upload was interrupted"})), &tmp),
+        };
+        written += bytes.len();
+        if written > MAX_UPLOAD_BYTES {
+            return fail(HttpResponse::PayloadTooLarge().json(json!({"error": "File is over 2 GB"})), &tmp);
+        }
+        if let Err(e) = file.write_all(&bytes).await {
+            return fail(HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})), &tmp);
+        }
+    }
+    if let Err(e) = file.flush().await {
+        return fail(HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})), &tmp);
+    }
+    drop(file);
+    if let Err(e) = tokio::fs::rename(&tmp, &target).await {
+        return fail(HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})), &tmp);
+    }
+    HttpResponse::Ok().json(json!({"success": true, "bytes": written}))
+}
+
 // ============ Server Config (server.properties) ============
 
 
@@ -9649,6 +9859,98 @@ async fn upload_file(data: web::Data<AppState>, path: web::Path<String>, body: w
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_install_keeps_players_and_settings() {
+        let root = std::env::temp_dir().join(format!("msm-keep-{}", Uuid::new_v4().simple()));
+        let srv = root.join("srv");
+        let pack = root.join("pack");
+        for d in [srv.join("world/region"), srv.join("backups"), srv.join("mods"), pack.join("mods")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(srv.join("world/region/r.0.0.mca"), "w").unwrap();
+        std::fs::write(srv.join("backups/b.zip"), "b").unwrap();
+        std::fs::write(srv.join("mods/old.jar"), "o").unwrap();
+        std::fs::write(srv.join("whitelist.json"), "[\"me\"]").unwrap();
+        std::fs::write(srv.join("ops.json"), "[\"me\"]").unwrap();
+        std::fs::write(srv.join("server.properties"), "# mine\nwhite-list=true\nserver-port=25565\nmotd=Mine\n").unwrap();
+        std::fs::write(pack.join("mods/new.jar"), "n").unwrap();
+        std::fs::write(pack.join("whitelist.json"), "[]").unwrap();
+        std::fs::write(pack.join("server.properties"), "white-list=false\nserver-port=25566\nallow-flight=true\n").unwrap();
+        let (s, p) = (srv.to_string_lossy().to_string(), pack.to_string_lossy().to_string());
+
+        let old = clear_for_pack_install(&s);
+        assert!(!srv.join("mods").exists() && !srv.join("server.properties").exists());
+        assert!(srv.join("world/region/r.0.0.mca").exists() && srv.join("backups/b.zip").exists());
+        drop_kept_from_pack(&p, &s);
+        assert!(!pack.join("whitelist.json").exists());
+        // copy the rest like the installer does
+        std::fs::create_dir_all(srv.join("mods")).unwrap();
+        std::fs::copy(pack.join("mods/new.jar"), srv.join("mods/new.jar")).unwrap();
+        std::fs::copy(pack.join("server.properties"), srv.join("server.properties")).unwrap();
+        finish_pack_install(&s, old);
+
+        assert_eq!(std::fs::read_to_string(srv.join("whitelist.json")).unwrap(), "[\"me\"]");
+        assert_eq!(std::fs::read_to_string(srv.join("ops.json")).unwrap(), "[\"me\"]");
+        assert!(srv.join("mods/new.jar").exists() && !srv.join("mods/old.jar").exists());
+        let props = std::fs::read_to_string(srv.join("server.properties")).unwrap();
+        assert!(props.contains("white-list=true") && !props.contains("white-list=false"));
+        assert!(props.contains("server-port=25565") && !props.contains("25566"));
+        assert!(props.contains("motd=Mine") && props.contains("allow-flight=true"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wrapped_server_pack_is_unwrapped() {
+        let root = std::env::temp_dir().join(format!("msm-hoist-{}", Uuid::new_v4().simple()));
+        // Pack wrapped in one folder (Project Infinity 0.0.52.x layout).
+        let w = root.join("a").join("ServerfilesProject_Infinity_0.1_0.0.52.0");
+        std::fs::create_dir_all(w.join("mods")).unwrap();
+        std::fs::write(w.join("start.sh"), "x").unwrap();
+        std::fs::write(w.join("mods").join("m.jar"), "x").unwrap();
+        std::fs::create_dir_all(root.join("a").join("__MACOSX")).unwrap();
+        hoist_single_folder(&root.join("a"), &[]);
+        assert!(root.join("a/start.sh").is_file());
+        assert!(root.join("a/mods/m.jar").is_file());
+        assert!(!root.join("a/ServerfilesProject_Infinity_0.1_0.0.52.0").exists());
+        // A pack that is only a mods/ folder stays as it is.
+        std::fs::create_dir_all(root.join("b/mods")).unwrap();
+        std::fs::write(root.join("b/mods/m.jar"), "x").unwrap();
+        hoist_single_folder(&root.join("b"), &[]);
+        assert!(root.join("b/mods/m.jar").is_file());
+        // A normal flat pack is untouched.
+        std::fs::create_dir_all(root.join("c/config")).unwrap();
+        std::fs::write(root.join("c/start.sh"), "x").unwrap();
+        hoist_single_folder(&root.join("c"), &[]);
+        assert!(root.join("c/start.sh").is_file() && root.join("c/config").is_dir());
+        // A child named like its wrapper does not clash.
+        std::fs::create_dir_all(root.join("d/Pack/Pack")).unwrap();
+        std::fs::write(root.join("d/Pack/start.sh"), "x").unwrap();
+        hoist_single_folder(&root.join("d"), &[]);
+        assert!(root.join("d/start.sh").is_file() && root.join("d/Pack").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pack_start_script_replaces_stale_launch_target() {
+        let dir = std::env::temp_dir().join(format!("msm-launch-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // No start.sh at all: leave the settings alone.
+        assert_eq!(pack_launch_after_install(&dir, "./run.sh"), None);
+        // The pack's own start.sh, panel still pointing at run.sh: switch.
+        std::fs::write(dir.join("start.sh"), "#!/usr/bin/env bash\necho pack\n").unwrap();
+        assert_eq!(
+            pack_launch_after_install(&dir, "./run.sh"),
+            Some(("./start.sh".to_string(), "start.sh".to_string()))
+        );
+        assert_eq!(pack_launch_after_install(&dir, ""), Some(("./start.sh".to_string(), "start.sh".to_string())));
+        // Already on start.sh: nothing to change.
+        assert_eq!(pack_launch_after_install(&dir, "./start.sh"), None);
+        // A start.sh the panel generated keeps its own launch target.
+        std::fs::write(dir.join("start.sh"), format!("#!/bin/bash\n{}\nexec ./run.sh nogui\n", START_SCRIPT_MARKER)).unwrap();
+        assert_eq!(pack_launch_after_install(&dir, "./run.sh"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cross_site_requests_are_spotted() {

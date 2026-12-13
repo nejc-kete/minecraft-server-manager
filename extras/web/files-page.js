@@ -302,28 +302,50 @@
 
 
   // ---- uploads (own pipeline so we can show progress and always refresh after)
-  function readB64(file) {
-    return new Promise(function (res, rej) {
-      var r = new FileReader();
-      r.onload = function () { res(String(r.result).split(',')[1] || ''); };
-      r.onerror = function () { rej(r.error); };
-      r.readAsDataURL(file);
-    });
+  // Files go up as-is (no base64), streamed to disk by the panel, 4 at a time.
+  async function uploadOne(base, it) {
+    var url = '/servers/' + serverId + '/upload-raw?path=' + encodeURIComponent(join(base, it.rel));
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var r = await apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: it.file });
+        if (r.ok) return null;
+        var d = {}; try { d = await r.json(); } catch (e) {}
+        if (r.status < 500) return d.error || 'HTTP ' + r.status;   // no point retrying
+        if (attempt) return d.error || 'HTTP ' + r.status;
+      } catch (e) { if (attempt) return e.message || 'network error'; }
+    }
+    return 'failed';
   }
   async function uploadList(items) {           // items: [{file, rel}]
     if (!items.length) return;
-    var base = st.path, ok = 0, fail = 0;
-    for (var i = 0; i < items.length; i++) {
-      var it = items[i];
-      toast('Uploading ' + (i + 1) + ' of ' + items.length + ' · ' + it.rel);
-      try {
-        var b64 = await readB64(it.file);
-        var r = await apiFetch('/servers/' + serverId + '/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filename: join(base, it.rel), content: b64 }) });
-        if (r.ok) ok++; else fail++;
-      } catch (e) { fail++; }
-      if (st.path === base && (i % 5 === 4)) load();
+    var base = st.path, ok = 0, done = 0, failed = [], next = 0;
+    var total = items.reduce(function (s, it) { return s + (it.file.size || 0); }, 0), sent = 0;
+    function mb(n) { return n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.max(0.1, n / 1048576).toFixed(1) + ' MB'; }
+    async function worker() {
+      while (next < items.length) {
+        var it = items[next++];
+        toast('Uploading ' + (done + 1) + ' of ' + items.length + ' · ' + mb(sent) + ' of ' + mb(total) + ' · ' + it.rel);
+        var err = await uploadOne(base, it);
+        done++; sent += it.file.size || 0;
+        if (err) failed.push(it.rel + ' (' + err + ')'); else ok++;
+        if (st.path === base && done % 25 === 0) load();
+      }
     }
-    toast(fail ? 'Uploaded ' + ok + ' of ' + items.length + ' · ' + fail + ' failed' : 'Uploaded ' + (ok === 1 ? items[0].rel : ok + ' files'), fail ? 'error' : undefined);
+    var workers = [];
+    for (var w = 0; w < Math.min(4, items.length); w++) workers.push(worker());
+    await Promise.all(workers);
+    if (failed.length) {
+      toast('Uploaded ' + ok + ' of ' + items.length + ' · ' + failed.length + ' failed', 'error');
+      if (typeof window.msmConfirm === 'function') {
+        window.msmConfirm({
+          title: failed.length + ' of ' + items.length + ' files did not upload',
+          message: failed.slice(0, 12).join(', ') + (failed.length > 12 ? ' and ' + (failed.length - 12) + ' more' : '') + '. Drop the same files again to retry; files already there are replaced.',
+          confirmText: 'OK', cancelText: 'Close', danger: true
+        });
+      }
+    } else {
+      toast('Uploaded ' + (ok === 1 ? items[0].rel : ok + ' files') + ' · ' + mb(total));
+    }
     await load();
     setTimeout(load, 1200);
   }

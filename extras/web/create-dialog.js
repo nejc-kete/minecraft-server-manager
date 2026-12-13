@@ -1,6 +1,6 @@
 /* mc-web-manager UI add-on (served by nginx, injected into /dashboard).
  * Upgrades the "Create server" dialog without changing the panel binary:
- *  - sentence-case title/labels, two-column rows (version | loader, memory | permission)
+ *  - sentence-case title/labels, two-column rows (version | loader, memory)
  *  - folder preview under the name (same id rule the panel uses), Enter to create
  *  - short description under Server type
  *  - optional loader version for Fabric/Forge (sent as loader_version)
@@ -61,9 +61,8 @@
     var name = document.getElementById('createName');
     var type = document.getElementById('createType');
     var mem = document.getElementById('createMemory');
-    var perm = document.getElementById('createPermission');
     var versionField = document.getElementById('createVersionField');
-    if (!name || !type || !mem || !perm || !versionField || name.dataset.msmEnhanced) return;
+    if (!name || !type || !mem || !versionField || name.dataset.msmEnhanced) return;
     name.dataset.msmEnhanced = '1';
 
     var title = modal.querySelector('h3');
@@ -106,11 +105,9 @@
     row1.appendChild(versionField);
     row1.appendChild(loaderBox);
 
-    // Row 2: Memory | Permission level
+    // Row 2: Memory (half width)
     var memBlock = blockOf(mem);
-    var permBlock = blockOf(perm);
     relabel(memBlock, 'Memory');
-    relabel(permBlock, 'Permission level');
     // Memory: type a whole number, the "G" is fixed. The panel's own submit
     // reads #createMemory, so a hidden field carries "<n>G".
     var start = parseInt(mem.value, 10) || 2;
@@ -148,7 +145,6 @@
     var row2 = el('div', 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 0.75rem;');
     memBlock.insertAdjacentElement('beforebegin', row2);
     row2.appendChild(memBlock);
-    row2.appendChild(permBlock);
 
     // EULA checkbox (required before creating)
     var eulaBox = el('div', 'margin-bottom:1rem;');

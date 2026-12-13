@@ -2761,14 +2761,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Memory</label>
                         <input type="text" id="importMemory" value="2G" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
                     </div>
-                    <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Permission Level</label>
-                        <select id="importPermission" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                            <option value="admin">Admin</option>
-                            <option value="user">User</option>
-                            <option value="viewer">Viewer</option>
-                        </select>
-                    </div>
                     <div id="importStatus" style="color:var(--accent-green);margin-bottom:0.5rem;"></div>
                     <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
                         <button class="btn btn-secondary" onclick="closeImportModal()">Cancel</button>
@@ -2794,10 +2786,20 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             const name = document.getElementById('importName').value.trim();
             if (name) fd.append('name', name);
             fd.append('memory', document.getElementById('importMemory').value.trim() || '2G');
-            fd.append('permission', document.getElementById('importPermission').value);
             try {
                 const res = await fetch('/servers/import', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token }, body: fd });
-                const data = await res.json();
+                const text = await res.text();
+                let data;
+                try { data = JSON.parse(text); } catch (_) {
+                    // nginx answered with an HTML page instead of the panel
+                    const why = {
+                        413: 'the file is bigger than the upload limit (2 GB)',
+                        502: 'the panel stopped or restarted during the import',
+                        503: 'the panel is not running',
+                        504: 'the import took too long (over 10 minutes)'
+                    }[res.status] || ('the server answered HTTP ' + res.status);
+                    data = { error: why };
+                }
                 if (res.ok && data.success) {
                     closeImportModal();
                     alert('Imported "' + (data.id || 'server') + '" (' + data.server_type + ')');
@@ -2854,14 +2856,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Memory (GB)</label>
                         <input type="text" id="createMemory" value="2G" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
                     </div>
-                    <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Permission Level</label>
-                        <select id="createPermission" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                            <option value="admin">Admin</option>
-                            <option value="user">User</option>
-                            <option value="viewer">Viewer</option>
-                        </select>
-                    </div>
                     <div id="createAutoUpdateField" style="margin-bottom:1rem;display:none;">
                         <label class="switch-row">
                             <span>Auto-update this modpack</span>
@@ -2901,9 +2895,8 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             if (createBtn) { createBtn.disabled = true; createBtn.textContent = 'Creating... (may take 30s)'; createBtn.style.opacity = '0.6'; }
             const type = document.getElementById('createType').value;
             const memory = document.getElementById('createMemory').value.trim() || '2G';
-            const permission = document.getElementById('createPermission').value;
             const version = document.getElementById('createVersion').value.trim() || '26.3';
-            const body = {name, server_type: type, mc_version: version, memory, permission, accept_eula: true, auto_update: document.getElementById('createAutoUpdate').checked};
+            const body = {name, server_type: type, mc_version: version, memory, accept_eula: true, auto_update: document.getElementById('createAutoUpdate').checked};
             if (type === 'curseforge') {
                 const mid = parseInt(document.getElementById('createModpackId').value);
                 if (!mid) { alert('Modpack ID required'); return; }
