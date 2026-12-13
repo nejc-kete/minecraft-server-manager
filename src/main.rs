@@ -2442,12 +2442,50 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             } catch (e) { console.error('Failed to load schedule:', e); }
         }
 
+        function showLinkModpack(list) {
+            list.innerHTML = '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">'
+                + '<h3 style="margin-bottom:0.5rem;">Not linked to a CurseForge modpack</h3>'
+                + '<p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:0.75rem;">This server was imported or set up by hand, so the panel doesn\'t know which modpack it runs. Paste the modpack\'s CurseForge page link or project ID to check for and install its versions.</p>'
+                + '<div style="display:flex;gap:0.5rem;"><input id="cfLinkInput" type="text" placeholder="https://www.curseforge.com/minecraft/modpacks/..." style="flex:1;min-width:0;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">'
+                + '<button class="btn btn-primary" id="cfLinkBtn" onclick="linkModpack()">Link</button></div>'
+                + '<p id="cfLinkMsg" style="color:var(--accent-red);font-size:0.85rem;margin-top:0.5rem;"></p></div>';
+            const inp = document.getElementById('cfLinkInput');
+            if (inp) inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') linkModpack(); });
+        }
+
+        async function linkModpack() {
+            const inp = document.getElementById('cfLinkInput');
+            const msg = document.getElementById('cfLinkMsg');
+            const btn = document.getElementById('cfLinkBtn');
+            const project = (inp && inp.value || '').trim();
+            if (!project) { if (msg) msg.textContent = 'Paste the modpack link or project ID first.'; return; }
+            if (btn) { btn.disabled = true; btn.textContent = 'Linking...'; }
+            try {
+                const res = await apiFetch('/servers/' + serverId + '/update/link', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: project })
+                });
+                let d = {}; try { d = await res.json(); } catch (e) {}
+                if (!res.ok || !d.success) { if (msg) msg.textContent = d.error || ('HTTP ' + res.status); return; }
+                checkAllUpdates();
+            } catch (e) {
+                if (msg) msg.textContent = e.message;
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Link'; }
+            }
+        }
+
         async function checkAllUpdates(event) {
             const list = document.getElementById('updateList');
             list.innerHTML = '<p style="color:var(--text-muted);">Checking...</p>';
             const res = await apiFetch('/servers/' + serverId + '/update/check');
-            if (!res.ok) { list.innerHTML = '<p style="color:var(--accent-red);">Failed to check updates</p>'; return; }
-            const info = await res.json();
+            let info = {};
+            try { info = await res.json(); } catch (e) {}
+            if (!res.ok) {
+                list.innerHTML = '<p style="color:var(--accent-red);"></p>';
+                list.firstChild.textContent = 'Failed to check updates: ' + (info.error || ('HTTP ' + res.status));
+                return;
+            }
+            if (info.not_linked) { showLinkModpack(list); return; }
             list.innerHTML = '';
             const card = document.createElement('div');
             card.style.cssText = 'background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;';
@@ -2508,18 +2546,45 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             const data = await res.json();
             list.innerHTML = '';
             for (const v of data.versions) {
+                const item = document.createElement('div');
+                item.style.cssText = 'border:1px solid var(--border);border-radius:6px;';
                 const row = document.createElement('div');
-                row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:0.5rem;border:1px solid var(--border);border-radius:6px;';
+                row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.5rem;';
                 let badge = v.is_installed ? '<span style="color:var(--accent-green);font-size:0.8rem;margin-left:0.5rem;">(installed)</span>' : '';
-                row.innerHTML = '<div><strong>' + escapeHtml(v.display_name) + '</strong>' + badge + '<br><span style="color:var(--text-muted);font-size:0.8rem;">' + escapeHtml(v.file_name) + '</span></div>';
+                row.innerHTML = '<div style="min-width:0;"><strong>' + escapeHtml(v.display_name) + '</strong>' + badge + '<br><span style="color:var(--text-muted);font-size:0.8rem;">' + escapeHtml(v.file_name) + '</span></div>';
+                const btns = document.createElement('div');
+                btns.style.cssText = 'display:flex;gap:0.5rem;flex:none;';
+                const log = document.createElement('div');
+                log.style.cssText = 'display:none;margin:0 0.5rem 0.5rem;padding:0.75rem;background:var(--bg-dark);border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:0.85rem;line-height:1.45;max-height:320px;overflow:auto;color:var(--text);';
+                const logBtn = document.createElement('button');
+                logBtn.className = 'btn btn-secondary';
+                logBtn.textContent = 'Changelog';
+                logBtn.onclick = async function () {
+                    const open = log.style.display === 'none';
+                    log.style.display = open ? 'block' : 'none';
+                    logBtn.textContent = open ? 'Hide changelog' : 'Changelog';
+                    if (!open || log.dataset.loaded) return;
+                    log.textContent = 'Loading changelog...';
+                    try {
+                        const r = await apiFetch('/servers/' + serverId + '/update/changelog/' + v.file_id);
+                        let d = {}; try { d = await r.json(); } catch (e) {}
+                        if (!r.ok) { log.textContent = 'Could not load the changelog: ' + (d.error || ('HTTP ' + r.status)); return; }
+                        log.textContent = d.changelog || 'No changelog was published for this version.';
+                        log.dataset.loaded = '1';
+                    } catch (e) { log.textContent = 'Could not load the changelog: ' + e.message; }
+                };
+                btns.appendChild(logBtn);
                 if (!v.is_installed) {
                     const btn = document.createElement('button');
                     btn.className = 'btn btn-secondary';
                     btn.textContent = 'Install' + (v.has_server_pack ? ' (Server)' : '');
                     btn.onclick = function(e) { installVersion(e, v.install_id); };
-                    row.appendChild(btn);
+                    btns.appendChild(btn);
                 }
-                list.appendChild(row);
+                row.appendChild(btns);
+                item.appendChild(row);
+                item.appendChild(log);
+                list.appendChild(item);
             }
         }
 
@@ -2820,6 +2885,109 @@ pub fn kill_pid_force(pid: i32) {
     }
 }
 
+/// CurseForge changelogs are HTML written by pack authors. The page shows
+/// them as plain text (never as HTML), so turn the markup into readable text:
+/// line breaks for blocks, bullets for list items, entities decoded.
+fn changelog_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let Some(j) = rest[i..].find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = rest[i + 1..i + j].trim().to_lowercase();
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let closing = tag.starts_with('/');
+        match name.as_str() {
+            "br" | "hr" => out.push('\n'),
+            "li" if !closing => out.push_str("\n• "),
+            "p" | "div" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "table" | "blockquote" | "pre" => out.push('\n'),
+            _ => {}
+        }
+        // drop the contents of script/style blocks entirely
+        if !closing && (name == "script" || name == "style") {
+            let end = format!("</{}", name);
+            let after = &rest[i + j + 1..];
+            rest = match after.to_lowercase().find(&end) {
+                Some(k) => &after[k..],
+                None => "",
+            };
+            continue;
+        }
+        rest = &rest[i + j + 1..];
+    }
+    out.push_str(rest);
+    // entities
+    let mut text = String::with_capacity(out.len());
+    let mut r = out.as_str();
+    while let Some(i) = r.find('&') {
+        text.push_str(&r[..i]);
+        let tail = &r[i..];
+        let end = tail.find(';').filter(|e| *e <= 10);
+        let decoded = end.and_then(|e| {
+            let ent = &tail[1..e];
+            let c = match ent {
+                "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'), "quot" => Some('"'),
+                "apos" | "#39" => Some('\''), "nbsp" => Some(' '),
+                _ if ent.starts_with("#x") || ent.starts_with("#X") => u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32),
+                _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            }?;
+            Some((c, e + 1))
+        });
+        match decoded {
+            Some((c, len)) => { text.push(c); r = &tail[len..]; }
+            None => { text.push('&'); r = &tail[1..]; }
+        }
+    }
+    text.push_str(r);
+    // tidy whitespace: trim lines, at most one blank line in a row
+    let mut lines: Vec<String> = Vec::new();
+    for l in text.lines() {
+        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        if l.is_empty() && lines.last().map(|p| p.is_empty()).unwrap_or(true) {
+            continue;
+        }
+        lines.push(l);
+    }
+    while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+    let mut t = lines.join("\n");
+    if t.chars().count() > 20000 {
+        t = t.chars().take(20000).collect::<String>() + "\n…";
+    }
+    t
+}
+
+/// (id, name) if this CurseForge project is a Minecraft (game 432) modpack (class 4471).
+fn cf_modpack_of(m: &serde_json::Value) -> Option<(i32, String)> {
+    if m.get("gameId").and_then(|v| v.as_i64()) != Some(432) || m.get("classId").and_then(|v| v.as_i64()) != Some(4471) {
+        return None;
+    }
+    let id = m.get("id").and_then(|v| v.as_i64()).filter(|i| *i > 0 && *i <= i32::MAX as i64)?;
+    let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("Modpack").to_string();
+    Some((id as i32, name))
+}
+
+/// The slug from a curseforge.com modpack link (…/minecraft/modpacks/<slug>/…)
+/// or a bare slug. Only [a-z0-9-_], so it is safe in a URL as it is.
+fn modpack_slug(input: &str) -> Option<String> {
+    let t = input.trim();
+    let slug = match t.find("/modpacks/") {
+        Some(i) => t[i + "/modpacks/".len()..].split(['/', '?', '#']).next().unwrap_or(""),
+        None if t.contains('/') || t.contains(':') => "",
+        None => t,
+    }
+    .to_lowercase();
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    Some(slug)
+}
+
 pub struct CurseForgeAPI {
     base_url: String,
     api_key: String,
@@ -2848,6 +3016,44 @@ impl CurseForgeAPI {
         } else {
             Err("CurseForge API request failed".to_string())
         }
+    }
+
+    fn get_json(&self, url: &str) -> Result<serde_json::Value, String> {
+        let resp = ureq::get(url)
+            .timeout(std::time::Duration::from_secs(30))
+            .set("Accept", "application/json")
+            .set("x-api-key", &self.api_key)
+            .call()
+            .map_err(|_| "CurseForge API request failed".to_string())?;
+        let text = resp.into_string().map_err(|e| format!("HTTP error: {}", e))?;
+        serde_json::from_str(&text).map_err(|e| format!("JSON parse error: {}", e))
+    }
+
+    /// The changelog CurseForge shows for one file (HTML).
+    pub fn get_changelog(&self, mod_id: i32, file_id: i32) -> Result<String, String> {
+        let v = self.get_json(&format!("{}/mods/{}/files/{}/changelog", self.base_url, mod_id, file_id))?;
+        Ok(v.get("data").and_then(|d| d.as_str()).unwrap_or("").to_string())
+    }
+
+    /// Find a Minecraft modpack from its project ID, its curseforge.com page
+    /// link or its slug. Returns (project ID, name).
+    pub fn find_modpack(&self, input: &str) -> Result<(i32, String), String> {
+        let t = input.trim().trim_end_matches('/');
+        if let Ok(id) = t.parse::<i32>() {
+            if id <= 0 {
+                return Err("Invalid project ID".to_string());
+            }
+            let v = self.get_json(&format!("{}/mods/{}", self.base_url, id))?;
+            return v.get("data").and_then(cf_modpack_of)
+                .ok_or_else(|| format!("CurseForge project {} is not a Minecraft modpack", id));
+        }
+        let slug = modpack_slug(t)
+            .ok_or_else(|| "Enter the modpack's CurseForge project ID or its curseforge.com page link".to_string())?;
+        let v = self.get_json(&format!(
+            "{}/mods/search?gameId=432&classId=4471&slug={}", self.base_url, slug
+        ))?;
+        v.get("data").and_then(|d| d.as_array()).and_then(|a| a.iter().find_map(cf_modpack_of))
+            .ok_or_else(|| format!("No CurseForge modpack found for \"{}\"", slug))
     }
 
     pub fn download_file(&self, mod_id: i32, file_id: i32) -> Result<Vec<u8>, String> {
@@ -5740,6 +5946,8 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/console", web::get().to(get_console_output))
             .route("/servers/{id}/update", web::post().to(update_server))
             .route("/servers/{id}/update/check", web::get().to(check_modpack_update))
+            .route("/servers/{id}/update/link", web::post().to(link_modpack))
+            .route("/servers/{id}/update/changelog/{file_id}", web::get().to(modpack_changelog))
             .route("/servers/{id}/creation-progress", web::get().to(get_creation_progress))
             .route("/servers/{id}/update/perform", web::post().to(perform_modpack_update))
             .route("/servers/{id}/update/versions", web::get().to(list_modpack_versions))
@@ -7875,14 +8083,33 @@ fn detect_mc_version(dir: &str) -> String {
 }
 
 fn detect_imported_server_type(dir: &str) -> (String, String, Option<i32>) {
-    // CurseForge modpack: manifest.json carries projectID and name
     if let Ok(manifest) = std::fs::read_to_string(format!("{}/manifest.json", dir)) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&manifest) {
-            let pid = v.get("projectID").and_then(|p| p.as_i64()).map(|p| p as i32);
+            let pid = v.get("projectID").and_then(|p| p.as_i64()).filter(|p| *p > 0 && *p <= i32::MAX as i64).map(|p| p as i32);
             let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("Modpack").to_string();
-            let mc = v.get("minecraft").and_then(|m| m.get("version")).and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let version = if mc.is_empty() { format!("curseforge-{}", name) } else { format!("curseforge-{} ({})", name, mc) };
-            return ("curseforge".to_string(), version, pid);
+            // CurseForge: minecraft.version; ServerPackCreator: minecraftVersion
+            let mc = v.get("minecraft").and_then(|m| m.get("version")).and_then(|x| x.as_str())
+                .or_else(|| v.get("minecraftVersion").and_then(|x| x.as_str()))
+                .unwrap_or("").to_string();
+            if pid.is_some() {
+                let version = if mc.is_empty() { format!("curseforge-{}", name) } else { format!("curseforge-{} ({})", name, mc) };
+                return ("curseforge".to_string(), version, pid);
+            }
+            // No project ID (e.g. a ServerPackCreator server pack): a plain
+            // modded server. It can be linked to its CurseForge modpack later.
+            let loader = v.get("modloader").and_then(|x| x.as_str())
+                .or_else(|| v.get("minecraft").and_then(|m| m.get("modLoaders")).and_then(|l| l.get(0))
+                    .and_then(|l| l.get("id")).and_then(|x| x.as_str()))
+                .unwrap_or("").to_lowercase();
+            let t = if loader.contains("neoforge") { "neoforge" }
+                else if loader.contains("fabric") { "fabric" }
+                else if loader.contains("quilt") { "quilt" }
+                else if loader.contains("forge") { "forge" }
+                else { "" };
+            if !t.is_empty() {
+                let mc = if mc.is_empty() { detect_mc_version(dir) } else { mc };
+                return (t.to_string(), mc, None);
+            }
         }
     }
     let entries: Vec<String> = std::fs::read_dir(dir)
@@ -8496,6 +8723,87 @@ async fn get_creation_progress(data: web::Data<AppState>, path: web::Path<String
     }))
 }
 
+/// POST /servers/{id}/update/link {"project": "<id, page link or slug>"}
+/// Links a server (e.g. an imported one) to its CurseForge modpack so it can
+/// check for and install updates. {"project": ""} removes the link.
+async fn link_modpack(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
+    if require_role(&http_req, "user").is_none() {
+        return HttpResponse::Forbidden().json(json!({"error": "Insufficient permissions"}));
+    }
+    let server_id = path.into_inner();
+    if !data.servers.read().unwrap_or_else(|e| e.into_inner()).contains_key(&server_id) {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    }
+    let input = body.get("project").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let found = if input.is_empty() {
+        None
+    } else {
+        let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        match web::block(move || cf.find_modpack(&input)).await {
+            Ok(Ok(v)) => Some(v),
+            Ok(Err(e)) => return HttpResponse::BadRequest().json(json!({"error": e})),
+            Err(_) => return HttpResponse::InternalServerError().json(json!({"error": "Lookup failed"})),
+        }
+    };
+    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = servers.get_mut(&server_id) else {
+        return HttpResponse::NotFound().json(json!({"error": "Server not found"}));
+    };
+    let resp = match &found {
+        Some((id, name)) => {
+            if s.curseforge_id != Some(*id) {
+                s.installed_file_id = None; // unknown until a version is installed
+            }
+            s.curseforge_id = Some(*id);
+            s.server_type = "curseforge".to_string();
+            json!({"success": true, "project_id": id, "name": name})
+        }
+        None => {
+            s.curseforge_id = None;
+            s.installed_file_id = None;
+            s.auto_update = false;
+            json!({"success": true, "project_id": null})
+        }
+    };
+    let _ = save_servers_to_disk(&servers);
+    HttpResponse::Ok().json(resp)
+}
+
+/// GET /servers/{id}/update/changelog/{file_id}: one version's changelog as
+/// plain text. Changelogs never change, so they are kept in memory.
+async fn modpack_changelog(data: web::Data<AppState>, path: web::Path<(String, i32)>) -> impl Responder {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<(i32, i32), String>>> = std::sync::OnceLock::new();
+    let (server_id, file_id) = path.into_inner();
+    if file_id <= 0 {
+        return HttpResponse::BadRequest().json(json!({"error": "Invalid file"}));
+    }
+    let mid = match data.servers.read().unwrap_or_else(|e| e.into_inner()).get(&server_id) {
+        Some(s) => s.curseforge_id,
+        None => return HttpResponse::NotFound().json(json!({"error": "Server not found"})),
+    };
+    let Some(mid) = mid else {
+        return HttpResponse::BadRequest().json(json!({"error": "This server is not linked to a CurseForge modpack"}));
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(t) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&(mid, file_id)) {
+        return HttpResponse::Ok().json(json!({"changelog": t}));
+    }
+    let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    match web::block(move || cf.get_changelog(mid, file_id)).await {
+        Ok(Ok(html)) => {
+            let text = changelog_text(&html);
+            let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if c.len() >= 200 {
+                c.clear();
+            }
+            c.insert((mid, file_id), text.clone());
+            HttpResponse::Ok().json(json!({"changelog": text}))
+        }
+        Ok(Err(e)) => HttpResponse::BadGateway().json(json!({"error": e})),
+        Err(_) => HttpResponse::InternalServerError().json(json!({"error": "Lookup failed"})),
+    }
+}
+
 async fn check_modpack_update(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
     let server_id = path.into_inner();
     let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
@@ -8507,7 +8815,11 @@ async fn check_modpack_update(data: web::Data<AppState>, path: web::Path<String>
     drop(servers);
 
     if modpack_id.is_none() {
-        return HttpResponse::BadRequest().json(json!({"error": "Not a CurseForge server"}));
+        // Not an error: e.g. an imported server. The page offers to link it.
+        return HttpResponse::Ok().json(json!({
+            "not_linked": true,
+            "error": "This server is not linked to a CurseForge modpack",
+        }));
     }
     let mid = modpack_id.unwrap();
     let cf = CurseForgeAPI::new(data.cf_api_key.lock().unwrap_or_else(|e| e.into_inner()).clone());
@@ -9917,6 +10229,48 @@ async fn upload_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changelog_html_becomes_plain_text() {
+        let html = "<h2>0.0.53.0</h2><p>Big update &amp; fixes</p><ul><li>Removed <b>Refined Storage</b></li><li>Added &lt;FlowLine&gt;&nbsp;2</li></ul>\
+                    <script>alert(1)</script><img src=x onerror=alert(2)><p>&#128512; &#x41;</p><p></p><p></p><p>end</p>";
+        let t = changelog_text(html);
+        assert_eq!(t, "0.0.53.0\n\nBig update & fixes\n\n• Removed Refined Storage\n• Added <FlowLine> 2\n\n😀 A\n\nend");
+        assert!(!t.contains("alert"));
+        assert_eq!(changelog_text(""), "");
+        assert_eq!(changelog_text("a & b &bogus; <unclosed"), "a & b &bogus;");
+    }
+
+    #[test]
+    fn modpack_links_and_slugs() {
+        assert_eq!(modpack_slug("https://www.curseforge.com/minecraft/modpacks/project-infinity").as_deref(), Some("project-infinity"));
+        assert_eq!(modpack_slug("https://www.curseforge.com/minecraft/modpacks/Project-Infinity/files/123?x=1").as_deref(), Some("project-infinity"));
+        assert_eq!(modpack_slug("all-the-mods-9").as_deref(), Some("all-the-mods-9"));
+        assert_eq!(modpack_slug("https://evil.example/x"), None);
+        assert_eq!(modpack_slug("a&b=c"), None);
+        assert_eq!(modpack_slug(""), None);
+        let pack = json!({"id": 5, "name": "P", "gameId": 432, "classId": 4471});
+        assert_eq!(cf_modpack_of(&pack), Some((5, "P".to_string())));
+        assert_eq!(cf_modpack_of(&json!({"id": 5, "gameId": 432, "classId": 6})), None); // a mod, not a pack
+    }
+
+    #[test]
+    fn imported_server_pack_is_not_marked_curseforge() {
+        let d = std::env::temp_dir().join(format!("msm-detect-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(d.join("mods")).unwrap();
+        let ds = d.to_string_lossy().to_string();
+        // ServerPackCreator manifest: no project ID
+        std::fs::write(d.join("manifest.json"), r#"{"files":[],"minecraftVersion":"1.20.1","modloader":"Forge","modloaderVersion":"47.4.29"}"#).unwrap();
+        assert_eq!(detect_imported_server_type(&ds), ("forge".to_string(), "1.20.1".to_string(), None));
+        // CurseForge manifest with a project ID
+        std::fs::write(d.join("manifest.json"), r#"{"projectID":123,"name":"Pack","minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-47"}]}}"#).unwrap();
+        assert_eq!(detect_imported_server_type(&ds).2, Some(123));
+        assert_eq!(detect_imported_server_type(&ds).0, "curseforge");
+        // CurseForge manifest without one: a NeoForge server
+        std::fs::write(d.join("manifest.json"), r#"{"name":"Pack","minecraft":{"version":"1.21.1","modLoaders":[{"id":"neoforge-21.1.1"}]}}"#).unwrap();
+        assert_eq!(detect_imported_server_type(&ds), ("neoforge".to_string(), "1.21.1".to_string(), None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn pack_install_keeps_players_and_settings() {

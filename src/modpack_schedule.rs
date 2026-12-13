@@ -391,6 +391,9 @@ fn run_job(state: web::Data<AppState>, sid: String, check_only: bool) {
     let res: Result<(), String> = (|| {
         set_status(&sid, "Checking for updates…");
         let chk = internal::call("GET", &api(&sid, "/update/check"), None, 120)?;
+        if chk.get("not_linked").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err("not linked to a CurseForge modpack (link it in the Update tab)".to_string());
+        }
         let cur = chk.get("current_version").and_then(|v| v.as_str()).unwrap_or("current");
         let cur = cur.trim_start_matches("curseforge-").replace(".zip", "");
         let latest = chk.get("latest_file_name").and_then(|v| v.as_str()).unwrap_or("").replace(".zip", "");
