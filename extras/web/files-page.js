@@ -310,7 +310,8 @@
         var r = await apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: it.file });
         if (r.ok) return null;
         var d = {}; try { d = await r.json(); } catch (e) {}
-        if (r.status < 500) return d.error || 'HTTP ' + r.status;   // no point retrying
+        if (r.status === 413) return 'refused by the web server (file too big for its settings)';
+        if (r.status < 500 || r.status === 507) return d.error || 'HTTP ' + r.status;   // no point retrying
         if (attempt) return d.error || 'HTTP ' + r.status;
       } catch (e) { if (attempt) return e.message || 'network error'; }
     }

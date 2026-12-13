@@ -3073,8 +3073,48 @@ fn parse_cf_manifest(json: &serde_json::Value) -> Option<CfManifest> {
 
 /// Largest total uncompressed size `extract_zip_safely` accepts (20 GB).
 /// Largest server archive the import accepts (nginx allows the same).
-const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024 * 1024;
-const MAX_UNZIPPED_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+/// Uploads, imports and unpacking have no fixed size limit; they may use the
+/// disk until this much is left, so a big upload can never fill the disk and
+/// crash the running servers.
+const DISK_RESERVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn free_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs only fills the struct we pass; c is a valid C string.
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) == 0 {
+            Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+        } else {
+            None
+        }
+    }
+}
+
+fn gb(b: u64) -> String {
+    format!("{:.1} GB", b as f64 / 1_073_741_824.0)
+}
+
+/// Ok if `more` bytes still fit on the disk holding `path` with the reserve
+/// left over. If the free space can't be read, allow it.
+fn check_disk_room(path: &std::path::Path, more: u64) -> Result<(), String> {
+    match free_disk_bytes(path) {
+        Some(free) if free < more.saturating_add(DISK_RESERVE_BYTES) => Err(format!(
+            "Not enough free disk space: needs {}, {} free ({} is kept spare for the servers)",
+            gb(more), gb(free), gb(DISK_RESERVE_BYTES)
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn content_length(req: &HttpRequest) -> u64 {
+    req.headers()
+        .get(actix_web::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
 
 /// What a modpack install never replaces: the world, backups and the player
 /// lists. server.properties is merged instead (see merge_server_properties).
@@ -3211,7 +3251,13 @@ fn extract_zip_safely(bytes: &[u8], dest: &str) -> Result<(), String> {
 fn extract_zip_from<R: std::io::Read + std::io::Seek>(reader: R, dest: &str) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(reader).map_err(|e| format!("Zip error: {}", e))?;
     let dest_path = std::path::Path::new(dest);
+    // No fixed size limit: the unpacked files only have to fit on the disk.
     let mut total: u64 = 0;
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).map_err(|e| format!("Zip error: {}", e))?;
+        total = total.saturating_add(entry.size());
+    }
+    check_disk_room(dest_path, total)?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| format!("Zip error: {}", e))?;
         let name = entry.name().map_err(|e| format!("Zip error: {}", e))?.to_string();
@@ -3222,20 +3268,19 @@ fn extract_zip_from<R: std::io::Read + std::io::Seek>(reader: R, dest: &str) -> 
             std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             continue;
         }
-        total = total.saturating_add(entry.size());
-        // Zip-bomb guard. Large modpacks unpack to well over 1 GB, so the
-        // limit is generous; it only stops archives that would fill the disk.
-        if total > MAX_UNZIPPED_BYTES {
-            return Err(format!(
-                "Archive is too large (over {} GB uncompressed)",
-                MAX_UNZIPPED_BYTES / (1024 * 1024 * 1024)
-            ));
-        }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        let declared = entry.size();
         let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        // Zip-bomb guard: an entry may not unpack to more than it says.
+        let n = std::io::copy(&mut std::io::Read::take(&mut entry, declared.saturating_add(1)), &mut out)
+            .map_err(|e| e.to_string())?;
+        if n > declared {
+            drop(out);
+            let _ = std::fs::remove_file(&out_path);
+            return Err(format!("Archive entry {} is larger than it claims", name));
+        }
     }
     Ok(())
 }
@@ -7895,8 +7940,8 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
     let mut name = String::new();
     let mut memory = "2G".to_string();
     let mut zip_filename = String::new();
-    // The archive goes straight to a temp file: holding up to 2 GB in memory
-    // could get the panel killed on a small machine.
+    // The archive goes straight to a temp file: holding it in memory could
+    // get the panel killed on a small machine.
     let tmp_zip = std::path::PathBuf::from(format!("./servers/.import-{}.zip", Uuid::new_v4().simple()));
     struct RemoveOnDrop(std::path::PathBuf);
     impl Drop for RemoveOnDrop {
@@ -7906,6 +7951,9 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
     }
     let _cleanup = RemoveOnDrop(tmp_zip.clone());
     let mut zip_len: usize = 0;
+    if let Err(e) = check_disk_room(std::path::Path::new("./servers"), content_length(&http_req)) {
+        return HttpResponse::InsufficientStorage().json(json!({"error": e}));
+    }
 
     while let Some(item) = payload.next().await {
         let mut field = match item {
@@ -7925,9 +7973,12 @@ async fn import_server(data: web::Data<AppState>, mut payload: actix_multipart::
                     Ok(b) => b,
                     Err(e) => return HttpResponse::BadRequest().json(json!({"error": format!("Upload error: {}", e)})),
                 };
+                let before = zip_len;
                 zip_len += bytes.len();
-                if zip_len > MAX_IMPORT_BYTES {
-                    return HttpResponse::PayloadTooLarge().json(json!({"error": "The archive is over 2 GB"}));
+                if before / DISK_CHECK_EVERY != zip_len / DISK_CHECK_EVERY {
+                    if let Err(e) = check_disk_room(std::path::Path::new("./servers"), 0) {
+                        return HttpResponse::InsufficientStorage().json(json!({"error": e}));
+                    }
                 }
                 if std::io::Write::write_all(&mut out, &bytes).is_err() {
                     return HttpResponse::InternalServerError().json(json!({"error": "Could not store the upload (disk full?)"}));
@@ -9767,7 +9818,8 @@ struct RawUploadQuery {
 }
 
 /// Largest single file the file manager accepts.
-const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
+/// While streaming an upload, re-check the free disk space this often.
+const DISK_CHECK_EVERY: usize = 256 * 1024 * 1024;
 
 /// POST /servers/{id}/upload-raw?path=<relative path>, body = the file's bytes.
 /// Streams to a temporary file next to the target and renames it into place,
@@ -9818,6 +9870,9 @@ async fn upload_raw(
         _ => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
     }
 
+    if let Err(e) = check_disk_room(&parent, content_length(&http_req)) {
+        return HttpResponse::InsufficientStorage().json(json!({"error": e}));
+    }
     let tmp = parent.join(format!(".{}.upload-{}", name, Uuid::new_v4().simple()));
     let mut file = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await {
         Ok(f) => f,
@@ -9833,9 +9888,12 @@ async fn upload_raw(
             Ok(b) => b,
             Err(_) => return fail(HttpResponse::BadRequest().json(json!({"error": "Upload was interrupted"})), &tmp),
         };
+        let before = written;
         written += bytes.len();
-        if written > MAX_UPLOAD_BYTES {
-            return fail(HttpResponse::PayloadTooLarge().json(json!({"error": "File is over 2 GB"})), &tmp);
+        if before / DISK_CHECK_EVERY != written / DISK_CHECK_EVERY {
+            if let Err(e) = check_disk_room(&parent, 0) {
+                return fail(HttpResponse::InsufficientStorage().json(json!({"error": e})), &tmp);
+            }
         }
         if let Err(e) = file.write_all(&bytes).await {
             return fail(HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})), &tmp);

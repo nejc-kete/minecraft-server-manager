@@ -2793,7 +2793,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 try { data = JSON.parse(text); } catch (_) {
                     // nginx answered with an HTML page instead of the panel
                     const why = {
-                        413: 'the file is bigger than the upload limit (2 GB)',
+                        413: 'the web server in front of the panel refused a file this big (its nginx settings need updating)',
                         502: 'the panel stopped or restarted during the import',
                         503: 'the panel is not running',
                         504: 'the import took too long (over 10 minutes)'
