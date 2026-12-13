@@ -30,7 +30,7 @@
     '#msmUpd .seg button{flex:1;background:var(--bg-dark);color:var(--text-muted);border:none;padding:.45rem .5rem;font-size:.8rem;cursor:pointer}',
     '#msmUpd .seg button.on{background:rgba(34,197,94,.14);color:var(--accent-green)}',
     '#msmUpd .chk{display:flex;gap:.5rem;align-items:flex-start;margin-top:.5rem;cursor:pointer;font-size:.88rem}',
-    '#msmUpd .chk input{accent-color:var(--accent-green);margin-top:.2rem}',
+    '#msmUpd .chk input{margin-top:.15rem}',
     '#msmUpd select.sm{background:var(--bg-dark);color:var(--text);border:1px solid var(--border);border-radius:5px;padding:.15rem .3rem;font-size:.8rem}',
     '#msmUpd .sep{border-top:1px solid #2c2c2c;margin:1rem 0}',
     '#msmUpd .hist>div{display:flex;gap:.6rem;padding:.4rem 0;border-bottom:1px solid #2c2c2c;font-size:.8rem}',
@@ -60,14 +60,14 @@
   ].join('\n');
   document.head.appendChild(css);
 
-  function token() { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } }
+  function token() { return msm.token(); }
   function api(method, path, body) {
     return fetch(API + (path || ''), {
       method: method, headers: Object.assign({ 'Authorization': 'Bearer ' + token() }, body ? { 'Content-Type': 'application/json' } : {}),
       body: body ? JSON.stringify(body) : undefined
     }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }); });
   }
-  function pad(n) { return String(n).padStart(2, '0'); }
+  function pad(n) { return msm.pad(n); }
   function fmtDur(s) { s = Math.max(0, Math.floor(s)); var d = Math.floor(s / 86400); s %= 86400; return d + 'd:' + pad(Math.floor(s / 3600)) + 'h:' + pad(Math.floor(s % 3600 / 60)) + 'm:' + pad(s % 60) + 's'; }
   function parseDur(t) {
     t = String(t || '').trim().toLowerCase(); if (!t) return null;
@@ -76,7 +76,7 @@
     if (t.replace(re, '').replace(/[\s:]/g, '') !== '') return null;
     return used ? sum : null;
   }
-  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function el(tag, cls, text) { return msm.el(tag, cls, text); }
   function when(t) { var d = new Date(t * 1000); return d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
 
   // ---- build card (replaces the old minutes-only box) ----

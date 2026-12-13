@@ -60,11 +60,11 @@
   pane.insertBefore(ui, oldWrap);
 
   var $ = function (id) { return document.getElementById(id); };
-  var tok = function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
+  var tok = msm.token;
   var toast = function (t, k) { if (window.msmToast) window.msmToast(t, k); };
   var me = ''; try { me = localStorage.getItem('username') || ''; } catch (e) {}
   var systemUser = null, newRole = 'user', with2fa = [];
-  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function el(tag, cls, text) { return msm.el(tag, cls, text); }
   function roleName(r) { var x = ROLES.filter(function (y) { return y[0] === r; })[0]; return x ? x[1] : r; }
 
   ROLES.forEach(function (r) {

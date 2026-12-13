@@ -78,12 +78,7 @@
 
   var COPY_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   var CHECK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-  function el(tag, cls, text) {
-    var d = document.createElement(tag);
-    if (cls) d.className = cls;
-    if (text != null) d.textContent = text;
-    return d;
-  }
+  function el(tag, cls, text) { return msm.el(tag, cls, text); }
   function isNotInstalled(s) {
     var t = (s.server_type || '').toLowerCase();
     return t === 'curseforge' && !s.launch_target && !s.installed_file_id;
@@ -95,30 +90,21 @@
     if (!v || v === 'curseforge') return s.curseforge_id ? type + ' · project ' + s.curseforge_id : type;
     return type + ' · ' + v;
   }
-  function ago(iso) {
-    var t = Date.parse(iso);
-    if (!t) return null;
-    var m = Math.round((Date.now() - t) / 60000);
-    if (m < 60) return m <= 1 ? 'Just now' : m + ' min ago';
-    var h = Math.round(m / 60);
-    if (h < 24) return h + ' h ago';
-    var d = Math.round(h / 24);
-    return d === 1 ? 'Yesterday' : d + ' days ago';
-  }
+  function ago(iso) { return msm.ago(iso, true); }
 
   // real memory (variables.txt for modpacks) and last time the server wrote its log, from the panel
   var ovP = null, ovT = 0;
   // The panel answers this itself. The login is
   // the session cookie; a stored 'cookie' placeholder is never sent as a token.
   function panelFetch(path, opts) {
-    var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
+    var t = msm.token();
     var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
     return fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h }));
   }
   function overview() {
     if (ovP && Date.now() - ovT < 30000) return ovP;
     ovT = Date.now();
-    var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
+    var t = msm.token();
     ovP = panelFetch('/servers-overview')
       .then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
     return ovP;

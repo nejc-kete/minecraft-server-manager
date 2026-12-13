@@ -55,7 +55,7 @@
   function store(v) { try { v ? localStorage.setItem(KEY, JSON.stringify(v)) : localStorage.removeItem(KEY); } catch (e) {} }
   function load() { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } }
   function mb(n) { var m = n / 1048576; return m >= 1 ? m.toFixed(1) + ' MB' : Math.max(0, Math.round(n / 1024)) + ' KB'; }
-  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function el(tag, cls, text) { return msm.el(tag, cls, text); }
 
   // ---------- big window ----------
   function openModal() {

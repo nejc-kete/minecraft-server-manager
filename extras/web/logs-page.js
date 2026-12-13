@@ -131,14 +131,7 @@
   var state = { files: [], file: '', raw: [], lines: [], filter: 'all', q: '', marks: [], cur: -1 };
 
   function fmtSize(b) { return b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b >= 1024 ? Math.round(b / 1024) + ' KB' : b + ' B'; }
-  function ago(iso) {
-    var t = Date.parse(iso); if (!t) return '';
-    var s = (Date.now() - t) / 1000;
-    if (s < 90) return 'now';
-    if (s < 3600) return Math.round(s / 60) + ' min ago';
-    if (s < 86400) return Math.round(s / 3600) + ' h ago';
-    return Math.round(s / 86400) + ' d ago';
-  }
+  function ago(when) { return msm.ago(when); }
   function num(n) { return n.toLocaleString(); }
 
   function render(keepScroll) {

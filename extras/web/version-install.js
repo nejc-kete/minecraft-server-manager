@@ -34,13 +34,13 @@
   var job = null;      // {label, started}
   var state = 'running', step = 'Starting…', result = '', timer = null;
 
-  function token() { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } }
+  function token() { return msm.token(); }
   function api(method, path, body) {
     return fetch(API + (path || ''), { method: method, headers: Object.assign({ 'Authorization': 'Bearer ' + token() }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }); });
   }
-  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-  function pad(n) { return String(n).padStart(2, '0'); }
+  function el(tag, cls, text) { return msm.el(tag, cls, text); }
+  function pad(n) { return msm.pad(n); }
   function elapsed() { var s = Math.max(0, Math.floor(Date.now() / 1000 - (job ? job.started : 0))); return Math.floor(s / 60) + ':' + pad(s % 60); }
   function bar() { var b = el('div', 'msmv-bar'); b.appendChild(el('div')); return b; }
 

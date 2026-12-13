@@ -42,12 +42,6 @@
     '#msmFl .fr .r,#msmFl .hd .r{text-align:right;justify-content:flex-end}',
     '#msmFl .fr .r{color:var(--text-muted);font-size:.8rem;white-space:nowrap}',
     '#msmFl .ico{display:flex;color:#7c8a9e}#msmFl .ico.d{color:#fbbf24}#msmFl .ico.z{color:#a78bfa}#msmFl .ico.up{color:var(--text-muted)}',
-    '#msmFl input[type=checkbox]{-webkit-appearance:none;appearance:none;width:15px;height:15px;margin:0;cursor:pointer;border:1px solid #4a4a4a;border-radius:4px;background:transparent;display:grid;place-content:center;transition:background .1s,border-color .1s}',
-    '#msmFl input[type=checkbox]:hover{border-color:#6b6b6b}',
-    '#msmFl input[type=checkbox]:checked,#msmFl input[type=checkbox]:indeterminate{background:#22c55e;border-color:#22c55e}',
-    '#msmFl input[type=checkbox]:checked::after{content:"";width:4px;height:8px;border:solid #0b1f10;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}',
-    '#msmFl input[type=checkbox]:indeterminate::after{content:"";width:8px;height:2px;background:#0b1f10}',
-    '#msmFl input[type=checkbox]:focus-visible{outline:2px solid rgba(34,197,94,.5);outline-offset:1px}',
     '#msmFl .dots{background:none;border:0;color:var(--text-muted);cursor:pointer;border-radius:4px;height:26px;width:28px;display:flex;align-items:center;justify-content:center}',
     '#msmFl .dots:hover{color:var(--text);background:rgba(255,255,255,.07)}',
     '#mfMenu{position:fixed;z-index:9999;background:#262626;border:1px solid var(--border);border-radius:8px;padding:.3rem;min-width:170px;box-shadow:0 8px 24px rgba(0,0,0,.4)}',
@@ -101,7 +95,7 @@
   sec.insertBefore(ui, oldWrap);
 
   var $ = function (id) { return document.getElementById(id); };
-  var tok = function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
+  var tok = msm.token;
   var toast = function (t, k) { if (window.msmToast) window.msmToast(t, k); };
   var st = { path: '', files: [], sel: new Set(), sort: 'name', dir: 1, q: '' };
   try { var sv = JSON.parse(localStorage.getItem('msm_files_sort') || 'null'); if (sv) { st.sort = sv.k; st.dir = sv.d; } } catch (e) {}
@@ -113,7 +107,7 @@
   function editable(f) { return !f.is_dir && (TEXT.test(f.name) || noExt(f.name) || /^\.[^.]+$/.test(f.name)) && (f.size == null || f.size < 5 * 1048576); }
   function join(a, b) { return a ? a + '/' + b : b; }
   function fmtSize(b) { if (b == null) return ''; return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : b + ' B'; }
-  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function pad(n) { return msm.pad(n); }
   function fmtTime(t) {
     if (!t) return '';
     var d = new Date(t * 1000), now = new Date(), s = (now - d) / 1000;

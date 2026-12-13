@@ -60,7 +60,7 @@
   sec.insertBefore(ui, oldWrap);
 
   var $ = function (id) { return document.getElementById(id); };
-  var tok = function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
+  var tok = msm.token;
   var toast = function (t, k) { if (window.msmToast) window.msmToast(t, k); };
   var pad = function (n) { return (n < 10 ? '0' : '') + n; };
   var st = { backups: [], labels: {}, ivMin: 0, keep: 5, running: false };
@@ -82,13 +82,7 @@
     if (ms >= day - 86400000) return 'Yesterday ' + hm;
     return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' }) + ' ' + hm;
   }
-  function ago(ms) {
-    var s = (Date.now() - ms) / 1000;
-    if (s < 60) return 'just now';
-    if (s < 3600) return Math.round(s / 60) + ' min ago';
-    if (s < 86400) { var h = Math.round(s / 3600); return h + (h === 1 ? ' hour ago' : ' hours ago'); }
-    var dd = Math.round(s / 86400); return dd + (dd === 1 ? ' day ago' : ' days ago');
-  }
+  function ago(when) { return msm.ago(when); }
   function inMs(ms) {
     var s = Math.max(0, Math.round(ms / 1000)), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
     return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : m + 'm';

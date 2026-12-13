@@ -70,14 +70,14 @@
   sec.insertBefore(ui, sec.firstChild);
 
   var $ = function (id) { return document.getElementById(id); };
-  var tok = function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
+  var tok = msm.token;
   var toast = function (t, k) { if (window.msmToast) window.msmToast(t, k); };
   var NAME = /^[A-Za-z0-9_.]{1,32}$/, IP = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]{2,39}$/;
   var st = { tab: 'players', q: '', running: false, info: null };
 
   function lc(s) { return String(s || '').toLowerCase(); }
   function inList(key, name) { return !!(st.info && st.info.lists[key].some(function (e) { return lc(e.name) === lc(name); })); }
-  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function pad(n) { return msm.pad(n); }
   function seen(ts) {
     if (!ts) return 'Never seen on this server';
     var d = new Date(ts * 1000), now = new Date(), s = (now - d) / 1000;
@@ -151,7 +151,7 @@
     $('mpTo').value = st.tab === 'players' ? 'whitelist' : st.tab;
   }
 
-  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function el(tag, cls, text) { return msm.el(tag, cls, text); }
   function btn(text, cls, fn, title) { var b = el('button', 'ib' + (cls ? ' ' + cls : ''), text); b.type = 'button'; if (title) b.title = title; b.onclick = function (e) { e.stopPropagation(); fn(b); }; return b; }
 
   function playerRow(p) {

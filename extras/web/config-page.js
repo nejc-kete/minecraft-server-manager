@@ -57,7 +57,7 @@
     saveBtn.parentNode.insertBefore(wrap, saveBtn); wrap.appendChild(disc); wrap.appendChild(saveBtn);
   }
 
-  var token = function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
+  function token() { return window.msm.token(); }
   var isAdmin = function () { try { return localStorage.getItem('permission') === 'admin'; } catch (e) { return false; } };
   function msm(path, opts) {
     opts = opts || {};

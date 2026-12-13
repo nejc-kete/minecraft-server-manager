@@ -92,12 +92,13 @@ apt-get update -qq
 apt-get install -y -qq nginx nftables openssl curl >/dev/null
 apt-get clean 2>/dev/null || true   # drop the downloaded .deb files
 
-# ------------------------------------------------------------------ 2. browser add-ons
-log "Installing browser add-ons to $WEB_DIR..."
-mkdir -p "$WEB_DIR/vendor"
-cp "$SRC"/web/*.js "$WEB_DIR/"
-cp "$SRC"/web/vendor/*.js "$WEB_DIR/vendor/"
-chmod -R a+rX "$WEB_DIR"
+# ------------------------------------------------------------------ 2. web folder
+# The page scripts are built into the panel (served at /ui/). This folder only
+# holds the HTTPS certificate's CA for download; scripts from older installs
+# are removed.
+mkdir -p "$WEB_DIR"
+find "$WEB_DIR" -mindepth 1 ! -name minepanel-ca.crt -exec rm -rf {} + 2>/dev/null || true
+chmod a+rX "$WEB_DIR"
 
 # ------------------------------------------------------------------ 3. certificate
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"; SERVER_IP="${SERVER_IP:-127.0.0.1}"

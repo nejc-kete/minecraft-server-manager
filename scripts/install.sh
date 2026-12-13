@@ -291,7 +291,7 @@ log "Creating systemd service..."
 cat > /etc/systemd/system/mc-web-manager.service << EOF
 [Unit]
 Description=Minecraft Server Manager (Rust/Actix-web)
-After=network.target
+After=network-online.target
 Wants=network-online.target
 
 [Service]

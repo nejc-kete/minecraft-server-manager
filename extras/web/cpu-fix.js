@@ -10,7 +10,7 @@
   // The panel answers this itself. The login is
   // the session cookie; a stored 'cookie' placeholder is never sent as a token.
   function panelFetch(path, opts) {
-    var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
+    var t = msm.token();
     var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
     return fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h }));
   }
@@ -19,7 +19,7 @@
     if (cache && Date.now() - cacheAt < 2500) return Promise.resolve(cache);
     if (inflight) return inflight;
     var tok = '';
-    try { tok = localStorage.getItem('token') || ''; } catch (e) {}
+    tok = msm.token();
     inflight = panelFetch('/servers-cpu')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d) { cache = d; cacheAt = Date.now(); } return d; })

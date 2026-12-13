@@ -69,7 +69,7 @@ sudo bash scripts/install.sh
 | Step | What it does |
 |---|---|
 | Panel | Java 8, 11, 17 and 21, the `mcmanager` service account (no login), `/opt/mc-web-manager`, the systemd service, start on boot |
-| Extras | nginx with HTTPS on port 443 (its own certificate authority), the web page add-ons, a firewall rule that keeps the panel's own port (8081) local, the service sandbox, the country allow-list, automatic Linux updates (off until switched on) |
+| Extras | nginx with HTTPS on port 443 (its own certificate authority), a firewall rule that keeps the panel's own port (8081) local, the service sandbox, the country allow-list, automatic Linux updates (off until switched on) |
 
 Installer options (environment variables):
 
@@ -278,7 +278,7 @@ All routes need a session (cookie or `Authorization: Bearer <token>`), except
 ```
 mc-web-manager (one program, runs as mcmanager)
 ├── Actix-web HTTP server (127.0.0.1:8081 behind nginx)
-├── Built-in pages; extra page add-ons served by nginx from /var/www/msm-ui
+├── Pages and their scripts built in (extras/web/*.js, served at /ui/)
 ├── JSON files for settings and accounts (no database)
 ├── Minecraft servers as child processes (no screen/tmux)
 └── Background jobs: schedules, backups, crash checks, cache cleaning,

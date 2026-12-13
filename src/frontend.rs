@@ -8,11 +8,11 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
     <title>Minecraft Server Manager</title>
     <style>
         :root {
-            --bg-dark: #020617;
-            --bg-card: #1e293b;
-            --border: #334155;
+            --bg-dark: #171717;
+            --bg-card: #222222;
+            --border: #383838;
             --text: #f8fafc;
-            --text-muted: #94a3b8;
+            --text-muted: #9b9b9b;
             --accent-green: #22c55e;
         }
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -25,8 +25,8 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
             align-items: center;
             padding: 1.5rem;
             background:
-                radial-gradient(900px 400px at 85% -10%, rgba(34,197,94,0.08), transparent),
-                radial-gradient(700px 400px at 0% 0%, rgba(59,130,246,0.07), transparent),
+                
+                
                 var(--bg-dark);
         }
         .card {
@@ -98,8 +98,8 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
 <body>
     <div class="card" id="loginCard">
         <div class="brand">
-            <div class="brand-mark">
-                <svg viewBox="0 0 24 24" fill="#22c55e"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <div class="brand-mark" style="display:none">
+                
             </div>
             <div>
                 <h1>Minecraft Server Manager</h1>
@@ -126,7 +126,7 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
         (async () => {
             const t = localStorage.getItem('token');
             if (!t) return;
-            const r = await fetch('/settings/profile', {headers: {'Authorization': 'Bearer ' + t}});
+            const r = await fetch('/settings/profile', {headers: {'Authorization': 'Bearer ' + (t === 'cookie' ? '' : t)}});
             if (r.ok) window.location.href = '/dashboard';
             else {
                 localStorage.removeItem('token');
@@ -155,7 +155,7 @@ pub const HTML_LOGIN: &str = r##"<!DOCTYPE html>
                 });
                 const data = await res.json().catch(() => ({}));
                 if (res.ok) {
-                    localStorage.setItem('token', data.token);
+                    localStorage.setItem('token', 'cookie');
                     localStorage.setItem('username', data.username);
                     localStorage.setItem('permission', data.permission_level);
                     window.location.href = '/dashboard';
@@ -233,13 +233,44 @@ pub const COMMON_CSS: &str = r##"        /* User menu (opened from the top bar p
         .switch input:checked + .slider::before { transform: translateX(20px); background: #fff; }
         .switch input:focus-visible + .slider { outline: 2px solid var(--accent-green); outline-offset: 2px; }
         .switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
+        /* Shared form pieces (instead of the same inline style everywhere) */
+        .ui-input { width: 100%; padding: 0.5rem; background: var(--bg-dark); border: 1px solid var(--border); color: var(--text); border-radius: 4px; }
+        .ui-label { display: block; margin-bottom: 0.3rem; color: var(--text-muted); font-size: 0.85rem; }
+        .ui-note { color: var(--text-muted); font-size: 0.8rem; }
+        .ui-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+        /* One checkbox look for the whole panel (toggle switches excluded). */
+        input[type="checkbox"]:not(.switch input) {
+            appearance: none;
+            -webkit-appearance: none;
+            flex: none;
+            width: 18px;
+            height: 18px;
+            margin: 0;
+            border: 2px solid var(--border);
+            border-radius: 5px;
+            background: var(--bg-dark) center / 12px 12px no-repeat;
+            cursor: pointer;
+            vertical-align: middle;
+            transition: border-color 0.15s, background-color 0.15s, transform 0.1s;
+        }
+        input[type="checkbox"]:not(.switch input):hover { border-color: var(--accent-green); background-color: rgba(34, 197, 94, 0.08); }
+        input[type="checkbox"]:not(.switch input):active { transform: scale(0.92); }
+        input[type="checkbox"]:not(.switch input):checked { border-color: var(--accent-green); background-color: var(--accent-green); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.6 8.4l2.9 2.9 5.9-6.6' fill='none' stroke='%23111' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+        input[type="checkbox"]:not(.switch input):indeterminate { border-color: var(--accent-green); background-color: var(--accent-green); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8h8' fill='none' stroke='%23111' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E"); }
+        input[type="checkbox"]:not(.switch input):checked:hover,
+        input[type="checkbox"]:not(.switch input):indeterminate:hover { filter: brightness(1.08); }
+        /* focus: a lighter border instead of an outline ring around the box */
+        input[type="checkbox"]:not(.switch input):focus,
+        input[type="checkbox"]:not(.switch input):focus-visible { outline: none; }
+        input[type="checkbox"]:not(.switch input):focus-visible { border-color: #86efac; }
+        input[type="checkbox"]:not(.switch input):disabled { opacity: 0.45; cursor: not-allowed; }
 "##;
 
 pub const COMMON_JS: &str = r##"
 async function apiFetch(path, options = {}) {
             const res = await fetch(path, {
                 ...options,
-                headers: { 'Authorization': 'Bearer ' + token, ...options.headers }
+                headers: { 'Authorization': 'Bearer ' + (token === 'cookie' ? '' : token), ...options.headers }
             });
             if (res.status === 401) {
                 localStorage.removeItem('token');
@@ -379,19 +410,6 @@ function renderMobileServers() {
             });
         }
 
-async function saveApiKey() {
-            const key = document.getElementById('apiKeyInput').value.trim();
-            try {
-                const res = await apiFetch('/settings/api-key', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({api_key: key})
-                });
-                const data = await res.json();
-                if (res.ok) { alert(data.message); loadApiKey(); }
-                else { alert('Failed: ' + (data.error || 'Unknown')); }
-            } catch (e) { alert('Error: ' + e); }
-        }
 function escapeHtml(v) {
             return String(v === null || v === undefined ? '' : v)
                 .replace(/&/g, '&amp;')
@@ -426,13 +444,13 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         :root {
-            --bg: #0f172a;
-            --bg-dark: #020617;
-            --bg-hover: #273449;
-            --bg-card: #1e293b;
-            --border: #334155;
+            --bg: #1c1c1c;
+            --bg-dark: #171717;
+            --bg-hover: #2c2c2c;
+            --bg-card: #222222;
+            --border: #383838;
             --text: #f8fafc;
-            --text-muted: #94a3b8;
+            --text-muted: #9b9b9b;
             --accent-green: #22c55e;
             --accent-blue: #3b82f6;
             --accent-yellow: #fbbf24;
@@ -448,13 +466,13 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             border: 2px solid transparent;
             background-clip: padding-box;
         }
-        ::-webkit-scrollbar-thumb:hover { background: #475569; background-clip: padding-box; }
+        ::-webkit-scrollbar-thumb:hover { background: #4a4a4a; background-clip: padding-box; }
         ::-webkit-scrollbar-corner { background: transparent; }
         html { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
         .terminal-body::-webkit-scrollbar-track { background: #0a0a0a; }
-        .terminal-body::-webkit-scrollbar-thumb { background: #334155; }
-        .terminal-body::-webkit-scrollbar-thumb:hover { background: #475569; }
-        .terminal-body { scrollbar-color: #334155 #0a0a0a; }
+        .terminal-body::-webkit-scrollbar-thumb { background: #383838; }
+        .terminal-body::-webkit-scrollbar-thumb:hover { background: #4a4a4a; }
+        .terminal-body { scrollbar-color: #383838 #0a0a0a; }
 
 
         body {
@@ -491,7 +509,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             font-size: 1.25rem;
             font-weight: 700;
             color: var(--text);
-            background: linear-gradient(135deg, #4ade80, #3b82f6);
+            background: var(--text);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             background-clip: text;
@@ -740,7 +758,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
         .server-status.stopped {
             background: rgba(100, 116, 139, 0.15);
-            color: #94a3b8;
+            color: #9b9b9b;
         }
 
         .server-dot {
@@ -751,7 +769,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         }
 
         .server-dot.online, .server-dot.running { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green); }
-        .server-dot.stopped { background: #94a3b8; }
+        .server-dot.stopped { background: #9b9b9b; }
 
         .servers-grid {
             display: grid;
@@ -780,7 +798,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         }
         .server-card-item:hover { border-color: var(--accent-green); }
         .sc-head { display: flex; align-items: flex-start; gap: 0.6rem; }
-        .sc-head input[type="checkbox"] { margin-top: 0.35rem; cursor: pointer; }
+        .sc-head input[type="checkbox"] { margin-top: 0.3rem; }
         .sc-head-main { flex: 1; min-width: 0; }
         .sc-title { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
         .sc-name { font-size: 1.05rem; font-weight: 600; color: var(--text); }
@@ -859,8 +877,8 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
         .main-content {
             background:
-                radial-gradient(900px 400px at 85% -10%, rgba(34,197,94,0.08), transparent),
-                radial-gradient(700px 400px at 0% 0%, rgba(59,130,246,0.07), transparent),
+                
+                
                 var(--bg-dark);
         }
         .main-content::before {
@@ -1053,7 +1071,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
         .health-bar.cpu { background: var(--accent-blue); box-shadow: 0 0 8px rgba(59, 130, 246, 0.4); }
         .health-bar.memory { background: var(--accent-green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.4); }
-        .health-bar.disk { background: linear-gradient(90deg, var(--accent-purple), var(--accent-yellow)); box-shadow: 0 0 8px rgba(168, 85, 247, 0.4); }
+        .health-bar.disk { background: var(--accent-purple); box-shadow: 0 0 8px rgba(168, 85, 247, 0.4); }
 
         .health-value {
             font-size: 0.85rem;
@@ -1141,7 +1159,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             font-size: 1.2rem;
         }
 
-        /* Recent Activity */
+        .recent-activity { display: none !important; } /* Recent Activity (hidden) */
         .recent-activity {
             margin-bottom: 2rem;
         }
@@ -1238,70 +1256,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         }
 
         __COMMON_CSS__
-        /* Custom checkboxes (match app style) */
-        input[type="checkbox"].server-select-checkbox,
-        input[type="checkbox"]#selectAllServers {
-            appearance: none;
-            -webkit-appearance: none;
-            width: 19px;
-            height: 19px;
-            border: 2px solid var(--border);
-            border-radius: 6px;
-            background: var(--bg-dark);
-            cursor: pointer;
-            position: relative;
-            vertical-align: middle;
-            margin: 0;
-            transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
-        }
-        input[type="checkbox"].server-select-checkbox:hover,
-        input[type="checkbox"]#selectAllServers:hover {
-            border-color: var(--accent-green);
-            background: rgba(34, 197, 94, 0.08);
-        }
-        input[type="checkbox"].server-select-checkbox:active,
-        input[type="checkbox"]#selectAllServers:active {
-            transform: scale(0.92);
-        }
-        input[type="checkbox"].server-select-checkbox:checked,
-        input[type="checkbox"]#selectAllServers:checked {
-            background: var(--accent-green);
-            border-color: var(--accent-green);
-            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
-        }
-        input[type="checkbox"].server-select-checkbox:checked::after,
-        input[type="checkbox"]#selectAllServers:checked::after {
-            content: '';
-            position: absolute;
-            left: 6px;
-            top: 2px;
-            width: 5px;
-            height: 10px;
-            border: solid #020617;
-            border-width: 0 2.5px 2.5px 0;
-            transform: rotate(45deg);
-        }
-        input[type="checkbox"].server-select-checkbox:focus-visible,
-        input[type="checkbox"]#selectAllServers:focus-visible {
-            outline: 2px solid rgba(34, 197, 94, 0.55);
-            outline-offset: 2px;
-        }
-        input[type="checkbox"].server-select-checkbox:indeterminate,
-        input[type="checkbox"]#selectAllServers:indeterminate {
-            background: var(--accent-green);
-            border-color: var(--accent-green);
-        }
-        input[type="checkbox"].server-select-checkbox:indeterminate::after,
-        input[type="checkbox"]#selectAllServers:indeterminate::after {
-            content: '';
-            position: absolute;
-            left: 4px;
-            top: 7px;
-            width: 7px;
-            height: 2.5px;
-            background: #020617;
-            border-radius: 1px;
-        }
         tbody tr:hover {
             background: rgba(34, 197, 94, 0.04);
         }
@@ -1427,7 +1381,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         .mobile-server-item:hover { background: rgba(34, 197, 94, 0.1); }
         .mobile-server-item .server-dot { width: 10px; height: 10px; }
         .mobile-server-item .server-dot.running { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); }
-        .mobile-server-item .server-dot.stopped { background: #94a3b8; }
+        .mobile-server-item .server-dot.stopped { background: #9b9b9b; }
         .mobile-server-item .server-name { font-size: 0.9rem; }
         .mobile-server-item .server-status { font-size: 0.7rem; }
         .mobile-servers-empty { color: var(--text-muted); font-size: 0.8rem; padding: 0.4rem 0.7rem; }
@@ -1691,7 +1645,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
     <div class="top-bar">
         <div class="top-bar-left">
             <button class="mobile-menu-btn" onclick="toggleMobileMenu()" aria-label="Menu">☰</button>
-            <svg class="grass-block" viewBox="0 0 24 24" fill="#4ade80"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            
             <h1>Minepanel</h1>
         </div>
         <div class="top-bar-right">
@@ -1748,7 +1702,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             <div id="message"></div>
                         <div id="section-dashboard" class="section" style="display:none;">
                 <div class="page-header">
-                    <h1><svg class="grass-block" viewBox="0 0 24 24" fill="#4ade80"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>Dashboard</h1>
+                    <h1>Dashboard</h1>
                     <p class="welcome-msg">Welcome back, <span id="welcomeUser">admin</span></p>
                 </div>
 
@@ -1907,128 +1861,16 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
                 <!-- Servers (admin only) -->
                 <div id="pane-servers" class="settings-pane" style="display:none;">
-                    <div style="max-width:600px;">
-
-                        <!-- Manager self-update -->
-                        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;margin-bottom:1rem;">
-                            <h3 style="margin-bottom:1rem;">Minecraft Server Manager</h3>
-                            <div style="display:flex;gap:1.5rem;flex-wrap:wrap;margin-bottom:0.75rem;">
-                                <div>
-                                    <div style="color:var(--text-muted);font-size:0.75rem;">Installed</div>
-                                    <div id="mgrVersion" style="font-size:1.05rem;">...</div>
-                                </div>
-                                <div>
-                                    <div style="color:var(--text-muted);font-size:0.75rem;">Latest</div>
-                                    <div id="mgrLatest" style="font-size:1.05rem;">...</div>
-                                </div>
-                            </div>
-                            <div id="mgrStatus" style="color:var(--text-muted);font-size:0.85rem;margin-bottom:0.5rem;">Loading...</div>
-                            <div id="mgrSource" style="color:var(--text-muted);font-size:0.75rem;margin-bottom:1rem;"></div>
-                            <label class="switch-row">
-                                <span>Auto Start (launch the manager on boot)</span>
-                                <span class="switch">
-                                    <input type="checkbox" id="mgrAutoStart">
-                                    <span class="slider"></span>
-                                </span>
-                            </label>
-                            <div id="mgrAutoStartState" style="font-size:0.75rem;color:var(--text-muted);margin:-0.4rem 0 0.75rem 1.5rem;">Checking systemd...</div>
-                            <div style="margin-bottom:1rem;">
-                                <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.35rem;">
-                                    <label style="color:var(--text-muted);font-size:0.85rem;">Check for updates</label>
-                                    <span id="mgrCheckLabel" style="font-size:0.85rem;color:var(--text-muted);">Off</span>
-                                </div>
-                                <input type="range" id="mgrCheckSlider" min="0" max="4" step="1" value="0"
-                                    oninput="updateMgrCheckLabel()"
-                                    style="width:100%;accent-color:var(--accent-green);cursor:pointer;">
-                                <div style="display:flex;justify-content:space-between;font-size:0.65rem;color:var(--text-muted);margin-top:0.2rem;">
-                                    <span>Off</span><span>1h</span><span>6h</span><span>24h</span><span>7d</span>
-                                </div>
-                            </div>
-                            <label class="switch-row" style="margin-bottom:1rem;">
-                                <span>Auto install updates (restarts the service)</span>
-                                <span class="switch">
-                                    <input type="checkbox" id="mgrAutoInstall">
-                                    <span class="slider"></span>
-                                </span>
-                            </label>
-                            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-                                <button class="btn btn-primary" onclick="saveManagerConfig()">Save</button>
-                                <button class="btn btn-secondary" onclick="checkManagerUpdate()">Check for updates now</button>
-                                <button class="btn btn-primary" id="mgrUpdateBtn" style="display:none;" onclick="installManagerUpdate()">Update now</button>
-                            </div>
-                            <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.75rem;">
-                                Point <code>MC_MANAGER_UPDATE_URL</code> at a JSON file:<br>
-                                <code>{"version":"0.0.81","url":"https://host/0.0.81.zip"}</code>
-                            </div>
-                        </div>
-
-                        <!-- CurseForge API key -->
-                        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;margin-bottom:1rem;">
-                            <h3 style="margin-bottom:1rem;">CurseForge API Key</h3>
-                            <div id="apiKeyStatus" style="margin-bottom:0.5rem;color:var(--text-muted);font-size:0.85rem;">Loading...</div>
-                            <div style="display:flex;gap:0.5rem;">
-                                <input type="password" id="apiKeyInput" placeholder="Enter API key" style="flex:1;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                                <button class="btn btn-primary" onclick="saveApiKey()">Save</button>
-                            </div>
-                            <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.5rem;">Get a free key at https://console.curseforge.com/</div>
-                        </div>
-                    </div>
+                    <div hidden></div>
                 </div>
 
                 <div id="pane-profile" class="settings-pane">
-                    <div style="max-width:600px;">
-                        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;margin-bottom:1rem;">
-                            <h3 style="margin-bottom:1rem;">Profile</h3>
-                            <div style="display:flex;align-items:center;gap:1rem;margin-bottom:1rem;flex-wrap:wrap;">
-                                <img id="avatarPreview" src="/avatars/" alt="avatar" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:1px solid var(--border);background:var(--bg-dark);">
-                                <div>
-                                    <input type="file" id="avatarInput" accept="image/*" style="display:none;" onchange="uploadAvatar()">
-                                    <button class="btn btn-secondary" onclick="document.getElementById('avatarInput').click()">Choose image</button>
-                                    <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.35rem;">PNG / JPG up to 5 MB</div>
-                                </div>
-                            </div>
-                            <div style="margin-bottom:1rem;">
-                                <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);font-size:0.85rem;">Display name</label>
-                                <input type="text" id="displayNameInput" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                            </div>
-                            <button class="btn btn-primary" onclick="saveProfile()">Save profile</button>
-                        </div>
-                        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;margin-bottom:1rem;">
-                            <h3 style="margin-bottom:1rem;">Change Password</h3>
-                            <div style="margin-bottom:0.75rem;">
-                                <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);font-size:0.85rem;">Current Password</label>
-                                <input type="password" id="cpOldPass" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                            </div>
-                            <div style="margin-bottom:0.75rem;">
-                                <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);font-size:0.85rem;">New Password</label>
-                                <input type="password" id="cpNewPass" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                            </div>
-                            <button class="btn btn-primary" onclick="changePassword()">Change Password</button>
-                        </div>
-                    </div>
+                    <div hidden></div>
                 </div>
 
                 <!-- Users (admin only) -->
                 <div id="pane-users" class="settings-pane" style="display:none;">
-                    <div style="max-width:800px;">
-                        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;margin-bottom:1rem;">
-                            <h3 style="margin-bottom:1rem;">Add User</h3>
-                            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
-                                <input type="text" id="newUsername" placeholder="Username" style="flex:1;min-width:120px;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                                <input type="password" id="newPassword" placeholder="Password" style="flex:1;min-width:120px;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                                <select id="newRole" style="padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                                    <option value="viewer">Viewer</option>
-                                    <option value="user" selected>User</option>
-                                    <option value="admin">Admin</option>
-                                </select>
-                                <button class="btn btn-primary" onclick="addUser()">Add</button>
-                            </div>
-                        </div>
-                        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;">
-                            <h3 style="margin-bottom:1rem;">Users</h3>
-                            <div id="usersList">Loading...</div>
-                        </div>
-                    </div>
+                    <div hidden></div>
                 </div>
                     </div>
                 </div>
@@ -2079,310 +1921,44 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             await Promise.all([loadProfile(), loadApiKey(), loadSettingsUsers(), loadManagerStatus()]);
         }
 
-        async function loadApiKey() {
-            try {
-                const res = await apiFetch('/settings');
-                if (res.ok) {
-                    const data = await res.json();
-                    const status = document.getElementById('apiKeyStatus');
-                    if (status) {
-                        if (data.api_key_set) {
-                            status.textContent = 'API key set: ' + data.api_key_masked;
-                            status.style.color = 'var(--accent-green)';
-                        } else {
-                            status.textContent = 'No API key set';
-                            status.style.color = 'var(--accent-red)';
-                        }
-                    }
-                }
-            } catch (e) { console.error('Failed to load settings:', e); }
-        }
+        async function loadApiKey() {} // replaced by a page script
+ // replaced by a page script
 
-                async function loadProfile() {
-            try {
-                const res = await apiFetch('/settings/profile');
-                if (!res.ok) return;
-                const d = await res.json();
-                const dn = document.getElementById('displayNameInput');
-                if (dn) dn.value = d.display_name || '';
-                const img = document.getElementById('avatarPreview');
-                if (img) img.src = (d.avatar_url || ('/avatars/' + (d.username || ''))) + '?v=' + Date.now();
-            } catch (e) { console.error('Failed to load profile:', e); }
-        }
+                async function loadProfile() {} // replaced by a page script
+ // replaced by a page script
+ // replaced by a page script
+ // replaced by a page script
 
-        async function saveProfile() {
-            const display = document.getElementById('displayNameInput').value.trim();
-            const res = await apiFetch('/settings/profile', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({display_name: display})
-            });
-            const d = await res.json();
-            if (res.ok) alert('Profile saved'); else alert('Failed: ' + (d.error || 'Unknown'));
-        }
 
-        async function uploadAvatar() {
-            const inp = document.getElementById('avatarInput');
-            if (!inp || !inp.files || !inp.files.length) return;
-            const fd = new FormData();
-            fd.append('avatar', inp.files[0]);
-            const res = await apiFetch('/settings/profile/avatar', {method: 'POST', body: fd});
-            const d = await res.json();
-            if (res.ok && d.success) {
-                const img = document.getElementById('avatarPreview');
-                if (img) img.src = d.avatar_url;
-                initUserBar();
-            } else {
-                alert('Upload failed: ' + (d.error || 'Unknown'));
-            }
-        }
 
-        async function changePassword() {
-            const oldPass = document.getElementById('cpOldPass').value;
-            const newPass = document.getElementById('cpNewPass').value;
-            try {
-                const res = await apiFetch('/settings/profile/password', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({old_password: oldPass, new_password: newPass})
-                });
-                const data = await res.json();
-                if (res.ok) {
-                    alert(data.message || 'Password changed');
-                    document.getElementById('cpOldPass').value = '';
-                    document.getElementById('cpNewPass').value = '';
-                } else { alert('Failed: ' + (data.error || 'Unknown')); }
-            } catch (e) { alert('Error: ' + e); }
-        }
 
         // ---- user management (admin) ----
-        async function resetUserPassword(username) {
-            const pw = prompt('New password for ' + username + ':');
-            if (!pw) return;
-            if (!confirm('Reset password for ' + username + '? Their sessions will be signed out.')) return;
-            const res = await apiFetch('/settings/users/' + encodeURIComponent(username) + '/password', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({password: pw})
-            });
-            const d = await res.json().catch(() => ({}));
-            if (res.ok) alert('Password reset'); else alert('Failed: ' + (d.error || 'Unknown'));
-        }
 
-        async function loadSettingsUsers() {
-            if (currentUserRole() !== 'admin') return;
-            try {
-                const res = await apiFetch('/settings/users');
-                if (!res.ok) return;
-                const d = await res.json();
-                renderUsers(d.users || []);
-            } catch (e) { console.error('Failed to load users:', e); }
-        }
+        async function loadSettingsUsers() {} // replaced by a page script
+ // replaced by a page script
 
-        function renderUsers(users) {
-            const box = document.getElementById('usersList');
-            if (!box) return;
-            if (!users.length) { box.innerHTML = '<div style="color:var(--text-muted)">No users</div>'; return; }
-            const me = localStorage.getItem('username');
-            box.innerHTML = users.map(u => {
-                const isMe = (me === u.username);
-                const roleOpts = ['viewer', 'user', 'admin'].map(r =>
-                    '<option value="' + r + '"' + (u.permission_level === r ? ' selected' : '') + '>' + r + '</option>'
-                ).join('');
-                return '<div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;padding:0.6rem 0;border-bottom:1px solid var(--border);">'
-                    + '<div style="flex:1;min-width:120px;"><strong>' + escapeHtml(u.username) + '</strong>'
-                    + (isMe ? ' <span style="color:var(--accent-green);font-size:0.75rem">(you)</span>' : '')
-                    + '<div style="color:var(--text-muted);font-size:0.75rem;">' + escapeHtml(u.display_name || '') + '</div></div>'
-                    + '<select class="user-role" data-user="' + u.username + '" style="padding:0.4rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">' + roleOpts + '</select>'
-                    + '<button class="btn btn-secondary btn-sm" onclick="resetUserPassword(\'' + u.username + '\')">Reset password</button>'
-                    + (isMe ? '' : '<button class="btn btn-danger btn-sm" onclick="deleteUser(\'' + u.username + '\')">Delete</button>')
-                    + '</div>';
-            }).join('');
-            box.querySelectorAll('.user-role').forEach(sel => {
-                sel.onchange = () => setUserRole(sel.dataset.user, sel.value);
-            });
-        }
 
-        async function addUser() {
-            const username = document.getElementById('newUsername').value.trim();
-            const password = document.getElementById('newPassword').value;
-            const permission_level = document.getElementById('newRole').value;
-            if (!username || !password) { alert('Username and password are required'); return; }
-            const res = await apiFetch('/settings/users', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({username, password, permission_level})
-            });
-            const d = await res.json();
-            if (res.ok) {
-                document.getElementById('newUsername').value = '';
-                document.getElementById('newPassword').value = '';
-                loadSettingsUsers();
-            } else { alert('Failed: ' + (d.error || 'Unknown')); }
-        }
 
-        async function setUserRole(username, role) {
-            const res = await apiFetch('/settings/users/' + encodeURIComponent(username) + '/role', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({permission_level: role})
-            });
-            const d = await res.json();
-            if (res.ok) loadSettingsUsers(); else alert('Failed: ' + (d.error || 'Unknown'));
-        }
 
-        async function resetUserPassword(username) {
-            const np = prompt('New password for ' + username + ':');
-            if (!np) return;
-            const res = await apiFetch('/settings/users/' + encodeURIComponent(username) + '/password', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({password: np})
-            });
-            const d = await res.json();
-            if (res.ok) alert('Password updated'); else alert('Failed: ' + (d.error || 'Unknown'));
-        }
 
-        async function deleteUser(username) {
-            if (!confirm('Delete user "' + username + '"?')) return;
-            const res = await apiFetch('/settings/users/' + encodeURIComponent(username), {method: 'DELETE'});
-            const d = await res.json();
-            if (res.ok) loadSettingsUsers(); else alert('Failed: ' + (d.error || 'Unknown'));
-        }
 
         // ---- server settings (admin) ----
         // ---- manager self-update ----
-        async function loadManagerStatus() {
-            if (currentUserRole() !== 'admin') return;
-            try {
-                const res = await apiFetch('/settings/manager');
-                if (!res.ok) return;
-                renderManagerStatus(await res.json());
-            } catch (e) { console.error('Failed to load manager status:', e); }
-        }
+        async function loadManagerStatus() {} // replaced by a page script
+ // replaced by a page script
+ // replaced by a page script
+ // replaced by a page script
 
         // Slider stops are minutes; index 0 means "off". auto_check and the
         // interval are two views of the same setting, so the slider drives both.
         const MGR_CHECK_STOPS = [0, 60, 360, 1440, 10080];
         const MGR_CHECK_NAMES = ['Off', 'Every hour', 'Every 6 hours', 'Every 24 hours', 'Every 7 days'];
 
-        function updateMgrCheckLabel() {
-            const s = document.getElementById('mgrCheckSlider');
-            const l = document.getElementById('mgrCheckLabel');
-            if (!s || !l) return;
-            const i = Math.min(MGR_CHECK_STOPS.length - 1, Math.max(0, parseInt(s.value, 10) || 0));
-            l.textContent = MGR_CHECK_NAMES[i];
-            l.style.color = MGR_CHECK_STOPS[i] === 0 ? 'var(--text-muted)' : 'var(--accent-green)';
-        }
 
-        function setMgrCheckSlider(minutes) {
-            const s = document.getElementById('mgrCheckSlider');
-            if (!s) return;
-            let best = 0;
-            let bestDiff = Infinity;
-            MGR_CHECK_STOPS.forEach((v, i) => {
-                const diff = Math.abs(v - (minutes || 0));
-                if (diff < bestDiff) { bestDiff = diff; best = i; }
-            });
-            s.value = String(best);
-            updateMgrCheckLabel();
-        }
 
-        function renderManagerStatus(d) {
-            const ver = document.getElementById('mgrVersion');
-            const latest = document.getElementById('mgrLatest');
-            const status = document.getElementById('mgrStatus');
-            const btn = document.getElementById('mgrUpdateBtn');
-            if (ver) ver.textContent = d.current_version || 'unknown';
-            if (latest) latest.textContent = d.latest_version || '—';
-            if (btn) btn.style.display = d.update_available ? 'inline-block' : 'none';
-            const as = document.getElementById('mgrAutoStart');
-            const ai = document.getElementById('mgrAutoInstall');
-            if (as) as.checked = !!d.auto_start;
-            if (ai) ai.checked = !!d.auto_install;
-            setMgrCheckSlider(d.auto_check ? (d.update_check_interval_minutes || 0) : 0);
-            const src = document.getElementById('mgrSource');
-            if (src) {
-                if (d.source === 'github') {
-                    src.textContent = 'Source: GitHub releases for ' + (d.source_repo || '')
-                        + (d.token_configured
-                            ? ' - token configured'
-                            : ' - no token, so a private repository will not resolve');
-                } else {
-                    src.textContent = 'Source: update manifest (MC_MANAGER_UPDATE_URL)';
-                }
-            }
-            const asState = document.getElementById('mgrAutoStartState');
-            if (asState) {
-                if (d.auto_start_error) {
-                    asState.textContent = d.auto_start_error
-                        + ' - the manager runs as "' + (d.service_user || 'unknown')
-                        + '", so that user needs a sudoers rule for systemctl';
-                    asState.style.color = 'var(--accent-red)';
-                } else if (d.auto_start_state) {
-                    const on = !!d.auto_start_effective;
-                    asState.textContent = 'systemd unit: ' + d.auto_start_state
-                        + (on ? '' : ' - the manager will NOT start on boot');
-                    asState.style.color = on ? 'var(--accent-green)' : 'var(--accent-red)';
-                } else {
-                    asState.textContent = '';
-                }
-            }
-            if (!status) return;
-            if (d.error) {
-                status.textContent = d.error;
-                status.style.color = 'var(--accent-red)';
-            } else if (d.update_available) {
-                status.textContent = 'Update available: v' + d.latest_version;
-                status.style.color = 'var(--accent-green)';
-            } else {
-                status.textContent = 'You are on the latest version.';
-                status.style.color = 'var(--text-muted)';
-            }
-        }
 
-        async function saveManagerConfig() {
-            const minutes = MGR_CHECK_STOPS[
-                Math.min(MGR_CHECK_STOPS.length - 1, Math.max(0, parseInt(document.getElementById('mgrCheckSlider').value, 10) || 0))
-            ];
-            const body = {
-                auto_start: document.getElementById('mgrAutoStart').checked,
-                auto_check: minutes > 0,
-                auto_install: document.getElementById('mgrAutoInstall').checked,
-                update_check_interval_minutes: minutes
-            };
-            const res = await apiFetch('/settings/manager/config', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(body)
-            });
-            const d = await res.json().catch(() => ({}));
-            if (res.ok && d.success !== false) { alert('Manager settings saved'); loadManagerStatus(); }
-            else if (res.ok && d.auto_start_error) {
-                alert('Auto Start was NOT applied: ' + d.auto_start_error);
-                loadManagerStatus();
-            }
-            else alert('Failed: ' + ((d && d.error) || 'Unknown'));
-        }
 
-        async function checkManagerUpdate() {
-            const status = document.getElementById('mgrStatus');
-            if (status) { status.textContent = 'Checking…'; status.style.color = 'var(--text-muted)'; }
-            const res = await apiFetch('/settings/manager/check', {method: 'POST'});
-            const d = await res.json().catch(() => ({}));
-            if (res.ok) renderManagerStatus(d);
-            else if (status) { status.textContent = ((d && d.error) || 'Check failed'); status.style.color = 'var(--accent-red)'; }
-        }
 
-        async function installManagerUpdate() {
-            if (!confirm('Download and install the new manager version? The service will restart.')) return;
-            const status = document.getElementById('mgrStatus');
-            if (status) { status.textContent = 'Downloading and installing…'; status.style.color = 'var(--text-muted)'; }
-            const res = await apiFetch('/settings/manager/update', {method: 'POST'});
-            const d = await res.json().catch(() => ({}));
-            if (res.ok && d.success) {
-                if (status) { status.textContent = (d.message || 'Installed.'); status.style.color = 'var(--accent-green)'; }
-                alert(d.message || 'Installed. The service is restarting.');
-            } else if (status) {
-                status.textContent = ((d && d.error) || 'Update failed');
-                status.style.color = 'var(--accent-red)';
-            }
-        }
 
         async function loadServers() {
             try {
@@ -2430,7 +2006,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
                 if (servers.length > 0) {
                     try {
-                        const statsRes = await apiFetch('/servers/' + servers[0].id + '/stats');
+                        const statsRes = { ok: false };
                         if (statsRes.ok) {
                             const stats = await statsRes.json();
                             document.querySelector('.health-bar.cpu').style.width = stats.cpu_percent + '%';
@@ -2544,33 +2120,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             return version;
         }
 
-        function getServerTypeBadge(s) {
-            const type = (s.server_type || '').toLowerCase();
-            const isModpack = (s.curseforge_id != null && s.curseforge_id !== 0) || type === 'curseforge';
-            let label = '';
-            let color = 'var(--accent-blue)';
-            if (isModpack) {
-                let modpackName = 'Modpack';
-                if (s.version && s.version.startsWith('curseforge-')) {
-                    modpackName = s.version.replace(/^curseforge-/, '').replace(/\.zip$/i, '');
-                }
-                label = modpackName;
-                color = 'var(--accent-purple)';
-            } else if (type === 'forge') {
-                label = 'Forge';
-                color = '#f97316';
-            } else if (type === 'fabric') {
-                label = 'Fabric';
-                color = 'var(--accent-yellow)';
-            } else if (type === 'paper') {
-                label = 'Paper';
-                color = 'var(--accent-green)';
-            } else {
-                label = 'Vanilla';
-                color = 'var(--text-muted)';
-            }
-            return '<span style="display:inline-block;padding:0.2rem 0.6rem;border-radius:999px;font-size:0.75rem;font-weight:600;background:' + color + '22;color:' + color + ';border:1px solid ' + color + '55;">' + label + '</span>';
-        }
 
         function toggleSelectAllServers(checkbox) {
             document.querySelectorAll('.server-select-checkbox').forEach(cb => { cb.checked = checkbox.checked; });
@@ -2743,77 +2292,186 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         }
 
         function openImportModal() {
+            const H = 'font-size:0.78rem;color:var(--text-muted);margin-top:0.3rem;';
             const modal = document.createElement('div');
             modal.id = 'importModal';
             modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:1000;';
             modal.innerHTML = `
                 <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;width:95%;max-width:500px;max-height:90vh;overflow-y:auto;margin:0 auto;">
-                    <h3 style="margin-bottom:1rem;">Import Modpack / Server</h3>
-                    <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Server Name</label>
-                        <input type="text" id="importName" placeholder="Leave blank to use the zip file name" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                    <div id="importForm">
+                        <h3 style="margin-bottom:1rem;">Import server</h3>
+                        <div style="margin-bottom:1rem;">
+                            <label class="ui-label">Server .zip</label>
+                            <input type="file" id="importFile" accept=".zip" class="ui-input">
+                            <div style="${H}" id="importFileHint">A server folder or server pack packed as a .zip. Any size, as long as it fits on the disk.</div>
+                        </div>
+                        <div style="margin-bottom:1rem;">
+                            <label class="ui-label">Server name</label>
+                            <input type="text" id="importName" placeholder="Leave empty to use the file name" class="ui-input">
+                        </div>
+                        <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 0.75rem;margin-bottom:1rem;">
+                            <div>
+                                <label class="ui-label">Memory</label>
+                                <div style="display:flex;align-items:stretch;">
+                                    <input type="text" id="importMemoryNum" value="2" inputmode="numeric" autocomplete="off" maxlength="3" class="ui-input" style="border-top-right-radius:0;border-bottom-right-radius:0;min-width:0;">
+                                    <span style="display:flex;align-items:center;padding:0 0.75rem;background:var(--bg-dark);border:1px solid var(--border);border-left:none;border-radius:0 4px 4px 0;color:var(--text-muted);">G</span>
+                                </div>
+                                <div style="${H}" id="importMemHint"></div>
+                                <div style="font-size:0.8rem;color:var(--accent-red);margin-top:0.3rem;" id="importMemErr"></div>
+                            </div>
+                        </div>
+                        <div id="importProgress" style="display:none;margin-bottom:1rem;">
+                            <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.4rem;">
+                                <span id="importStep">Uploading…</span><span id="importPct" style="color:var(--text-muted);"></span>
+                            </div>
+                            <div style="height:6px;background:var(--bg-dark);border-radius:3px;overflow:hidden;position:relative;">
+                                <div id="importBar" style="position:absolute;top:0;bottom:0;left:0;width:0;background:var(--accent-green);border-radius:3px;transition:width .2s;"></div>
+                            </div>
+                        </div>
+                        <div id="importError" style="display:none;margin-bottom:1rem;padding:0.6rem 0.75rem;border:1px solid rgba(239,68,68,.4);background:rgba(239,68,68,.08);border-radius:6px;color:var(--accent-red);font-size:0.85rem;"></div>
+                        <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
+                            <button class="btn btn-secondary" id="importCancelBtn" onclick="closeImportModal()">Cancel</button>
+                            <button class="btn btn-primary" id="importSubmitBtn" onclick="submitImportServer()">Import</button>
+                        </div>
                     </div>
-                    <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Modpack .zip</label>
-                        <input type="file" id="importFile" accept=".zip" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                    </div>
-                    <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Memory</label>
-                        <input type="text" id="importMemory" value="2G" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
-                    </div>
-                    <div id="importStatus" style="color:var(--accent-green);margin-bottom:0.5rem;"></div>
-                    <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
-                        <button class="btn btn-secondary" onclick="closeImportModal()">Cancel</button>
-                        <button class="btn btn-primary" id="importSubmitBtn" onclick="submitImportServer()">Import</button>
+                    <div id="importDone" style="display:none;text-align:center;padding:0.5rem 0;">
+                        <div style="width:48px;height:48px;margin:0 auto 0.75rem;border-radius:50%;background:rgba(34,197,94,.15);display:flex;align-items:center;justify-content:center;">
+                            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="var(--accent-green)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                        </div>
+                        <h3 style="margin-bottom:0.35rem;">Server imported</h3>
+                        <p id="importDoneName" style="font-weight:600;margin-bottom:0.25rem;"></p>
+                        <p id="importDoneInfo" style="color:var(--text-muted);font-size:0.85rem;margin-bottom:1.25rem;"></p>
+                        <div style="display:flex;gap:0.5rem;justify-content:center;">
+                            <button class="btn btn-secondary" onclick="closeImportModal()">Done</button>
+                            <button class="btn btn-primary" id="importOpenBtn">Open server</button>
+                        </div>
                     </div>
                 </div>
             `;
             document.body.appendChild(modal);
+            const num = document.getElementById('importMemoryNum');
+            num.addEventListener('input', function () {
+                const d = num.value.replace(/[^0-9]/g, '');
+                if (d !== num.value) num.value = d;
+                document.getElementById('importMemErr').textContent = '';
+            });
+            num.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submitImportServer(); } });
+            document.getElementById('importFile').addEventListener('change', function () {
+                const file = this.files && this.files[0];
+                const hint = document.getElementById('importFileHint');
+                const nameIn = document.getElementById('importName');
+                if (file) {
+                    hint.textContent = file.name + ' · ' + importSize(file.size);
+                    nameIn.placeholder = file.name.replace(/\.zip$/i, '');
+                }
+                document.getElementById('importError').style.display = 'none';
+            });
+            modal.addEventListener('mousedown', function (e) { if (e.target === modal && !window._importXhr) closeImportModal(); });
+            apiFetch('/system/stats').then(function (r) { return r.ok ? r.json() : null; }).then(function (s) {
+                if (s && s.memory_total_gb) {
+                    window._importMachineGb = Number(s.memory_total_gb);
+                    document.getElementById('importMemHint').textContent = 'This machine has ' + window._importMachineGb.toFixed(1) + ' GB.';
+                }
+            }).catch(function () {});
+        }
+        function importSize(b) {
+            if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
+            if (b >= 1048576) return (b / 1048576).toFixed(0) + ' MB';
+            return Math.max(1, Math.round(b / 1024)) + ' KB';
         }
         function closeImportModal() {
+            if (window._importXhr) { window._importXhr.abort(); window._importXhr = null; }
             const m = document.getElementById('importModal');
             if (m) m.remove();
         }
+        function importShowError(msg) {
+            const box = document.getElementById('importError');
+            if (box) { box.textContent = msg; box.style.display = 'block'; }
+            const prog = document.getElementById('importProgress');
+            if (prog) prog.style.display = 'none';
+        }
         async function submitImportServer() {
+            if (window._importXhr) return;
             const fileInput = document.getElementById('importFile');
-            if (!fileInput || !fileInput.files || fileInput.files.length === 0) { alert('Please choose a .zip file'); return; }
-            const btn = document.getElementById('importSubmitBtn');
-            if (btn) { btn.disabled = true; btn.textContent = 'Importing...'; }
-            const status = document.getElementById('importStatus');
-            if (status) status.textContent = 'Uploading...';
+            const file = fileInput && fileInput.files && fileInput.files[0];
+            if (!file) { importShowError('Choose a .zip file first.'); return; }
+            const gb = parseInt(document.getElementById('importMemoryNum').value, 10);
+            const maxGb = window._importMachineGb ? Math.floor(window._importMachineGb) : 0;
+            if (!gb || gb < 1 || (maxGb && gb > maxGb)) {
+                document.getElementById('importMemErr').textContent = maxGb ? ('Enter 1 to ' + maxGb + '.') : 'Enter a whole number of GB.';
+                return;
+            }
             const fd = new FormData();
-            fd.append('file', fileInput.files[0]);
+            fd.append('file', file);
             const name = document.getElementById('importName').value.trim();
             if (name) fd.append('name', name);
-            fd.append('memory', document.getElementById('importMemory').value.trim() || '2G');
-            try {
-                const res = await fetch('/servers/import', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token }, body: fd });
-                const text = await res.text();
+            fd.append('memory', gb + 'G');
+
+            const btn = document.getElementById('importSubmitBtn');
+            const step = document.getElementById('importStep');
+            const pct = document.getElementById('importPct');
+            const bar = document.getElementById('importBar');
+            document.getElementById('importError').style.display = 'none';
+            document.getElementById('importProgress').style.display = 'block';
+            btn.disabled = true; btn.textContent = 'Importing…';
+            ['importFile', 'importName', 'importMemoryNum'].forEach(function (id) { document.getElementById(id).disabled = true; });
+            step.textContent = 'Uploading…'; pct.textContent = ''; bar.style.width = '0';
+
+            const xhr = new XMLHttpRequest();
+            window._importXhr = xhr;
+            xhr.open('POST', '/servers/import');
+            const tk = localStorage.getItem('token') || '';
+            xhr.setRequestHeader('Authorization', 'Bearer ' + (tk === 'cookie' ? '' : tk));
+            xhr.upload.onprogress = function (e) {
+                if (!e.lengthComputable) return;
+                const p = Math.min(100, Math.round(e.loaded / e.total * 100));
+                bar.style.width = p + '%';
+                step.textContent = 'Uploading ' + importSize(e.loaded) + ' of ' + importSize(e.total);
+                pct.textContent = p + '%';
+            };
+            xhr.upload.onload = function () {
+                bar.style.width = '100%';
+                step.textContent = 'Unpacking and setting up…';
+                pct.textContent = '';
+            };
+            const finish = function () {
+                window._importXhr = null;
+                btn.disabled = false; btn.textContent = 'Import';
+                ['importFile', 'importName', 'importMemoryNum'].forEach(function (id) { const e = document.getElementById(id); if (e) e.disabled = false; });
+            };
+            xhr.onerror = function () { finish(); importShowError('Import failed: the connection was lost.'); };
+            xhr.onabort = function () { finish(); };
+            xhr.onload = async function () {
+                finish();
                 let data;
-                try { data = JSON.parse(text); } catch (_) {
-                    // nginx answered with an HTML page instead of the panel
+                try { data = JSON.parse(xhr.responseText); } catch (_) {
                     const why = {
                         413: 'the web server in front of the panel refused a file this big (its nginx settings need updating)',
                         502: 'the panel stopped or restarted during the import',
                         503: 'the panel is not running',
-                        504: 'the import took too long (over 10 minutes)'
-                    }[res.status] || ('the server answered HTTP ' + res.status);
+                        504: 'the import took too long'
+                    }[xhr.status] || ('the server answered HTTP ' + xhr.status);
                     data = { error: why };
                 }
-                if (res.ok && data.success) {
-                    closeImportModal();
-                    alert('Imported "' + (data.id || 'server') + '" (' + data.server_type + ')');
-                    await loadServers();
-                } else {
-                    if (status) status.textContent = '';
-                    alert('Import failed: ' + (data.error || 'Unknown error'));
+                if (xhr.status === 401) { window.location.href = '/'; return; }
+                if (!(xhr.status >= 200 && xhr.status < 300 && data.success)) {
+                    importShowError('Import failed: ' + (data.error || 'unknown error'));
+                    return;
                 }
-            } catch (e) {
-                if (status) status.textContent = '';
-                alert('Import failed: ' + e.message);
-            } finally {
-                if (btn) { btn.disabled = false; btn.textContent = 'Import'; }
-            }
+                const TYPES = { curseforge: 'CurseForge modpack', forge: 'Forge', neoforge: 'NeoForge', fabric: 'Fabric', quilt: 'Quilt', vanilla: 'Vanilla', paper: 'Paper' };
+                const kind = TYPES[data.server_type] || data.server_type || 'Server';
+                const ver = (data.version || '').replace(/^curseforge-/, '');
+                document.getElementById('importForm').style.display = 'none';
+                document.getElementById('importDone').style.display = 'block';
+                document.getElementById('importDoneName').textContent = data.name || data.id;
+                document.getElementById('importDoneInfo').textContent =
+                    kind + (ver && ver !== kind ? ' ' + ver : '') + ' · ' + gb + ' GB memory · ' + importSize(file.size) + ' imported';
+                const open = document.getElementById('importOpenBtn');
+                open.onclick = function () { window.location.href = '/server/' + encodeURIComponent(data.id); };
+                open.focus();
+                try { await loadServers(); } catch (e) {}
+            };
+            xhr.send(fd);
         }
 
         function openCreateModal() {
@@ -2824,12 +2482,12 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1.5rem;width:95%;max-width:500px;max-height:90vh;overflow-y:auto;margin:0 auto;">
                     <h3 style="margin-bottom:1rem;">Create Server</h3>
                     <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Server Name</label>
-                        <input type="text" id="createName" placeholder="My Server" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                        <label class="ui-label">Server Name</label>
+                        <input class="ui-input" type="text" id="createName" placeholder="My Server">
                     </div>
                     <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Server Type</label>
-                        <select id="createType" onchange="toggleCreateFields()" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                        <label class="ui-label">Server Type</label>
+                        <select class="ui-input" id="createType" onchange="toggleCreateFields()">
                             <option value="vanilla">Vanilla</option>
                             <option value="paper">Paper</option>
                             <option value="fabric">Fabric</option>
@@ -2839,22 +2497,22 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                         </select>
                     </div>
                     <div id="createVersionField" style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Minecraft Version</label>
-                        <select id="createVersion" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                        <label class="ui-label">Minecraft Version</label>
+                        <select class="ui-input" id="createVersion">
 <option value="26.3" selected>26.3</option><option value="26.2">26.2</option><option value="26.1">26.1</option><option value="1.21.11">1.21.11</option><option value="1.21.10">1.21.10</option><option value="1.21.9">1.21.9</option><option value="1.21.8">1.21.8</option><option value="1.21.7">1.21.7</option><option value="1.21.6">1.21.6</option><option value="1.21.5">1.21.5</option><option value="1.21.4">1.21.4</option><option value="1.21.3">1.21.3</option><option value="1.21.2">1.21.2</option><option value="1.21.1">1.21.1</option><option value="1.21">1.21</option><option value="1.20.6">1.20.6</option><option value="1.20.5">1.20.5</option><option value="1.20.4">1.20.4</option><option value="1.20.3">1.20.3</option><option value="1.20.2">1.20.2</option><option value="1.20.1">1.20.1</option>
                         </select>
                     </div>
                     <div id="createModpackField" style="margin-bottom:1rem;display:none;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">CurseForge Modpack ID</label>
-                        <input type="number" id="createModpackId" placeholder="e.g. 123456" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                        <label class="ui-label">CurseForge Modpack ID</label>
+                        <input class="ui-input" type="number" id="createModpackId" placeholder="e.g. 123456">
                     </div>
                     <div id="createZipField" style="margin-bottom:1rem;display:none;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Upload Modpack .zip</label>
-                        <input type="file" id="createZipFile" accept=".zip" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                        <label class="ui-label">Upload Modpack .zip</label>
+                        <input class="ui-input" type="file" id="createZipFile" accept=".zip">
                     </div>
                     <div style="margin-bottom:1rem;">
-                        <label style="display:block;margin-bottom:0.25rem;color:var(--text-muted);">Memory (GB)</label>
-                        <input type="text" id="createMemory" value="2G" style="width:100%;padding:0.5rem;background:var(--bg-dark);border:1px solid var(--border);color:var(--text);border-radius:4px;">
+                        <label class="ui-label">Memory (GB)</label>
+                        <input class="ui-input" type="text" id="createMemory" value="2G">
                     </div>
                     <div id="createAutoUpdateField" style="margin-bottom:1rem;display:none;">
                         <label class="switch-row">

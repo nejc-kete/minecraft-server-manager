@@ -24,21 +24,6 @@
   var HINT_CSS = 'font-size:0.78rem;color:var(--text-muted);margin-top:0.3rem;';
   var ERR_CSS = 'font-size:0.8rem;color:var(--accent-red);margin-top:0.3rem;';
 
-  // Same look as the panel's own server-list checkboxes (dark box, green tick).
-  function addStyle() {
-    if (document.getElementById('msmCreateCss')) return;
-    var st = document.createElement('style');
-    st.id = 'msmCreateCss';
-    st.textContent =
-      '#createEula{appearance:none;-webkit-appearance:none;flex:none;width:19px;height:19px;margin:0;border:2px solid var(--border);border-radius:6px;background:var(--bg-dark);cursor:pointer;position:relative;transition:border-color .15s,background .15s,box-shadow .15s,transform .1s}' +
-      '#createEula:hover{border-color:var(--accent-green);background:rgba(34,197,94,.08)}' +
-      '#createEula:active{transform:scale(.92)}' +
-      '#createEula:checked{background:var(--accent-green);border-color:var(--accent-green);box-shadow:0 0 0 3px rgba(34,197,94,.18)}' +
-      '#createEula:checked::after{content:"";position:absolute;left:5px;top:1px;width:5px;height:10px;border:solid #020617;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}' +
-      '#createEula:focus-visible{outline:2px solid rgba(34,197,94,.55);outline-offset:2px}';
-    document.head.appendChild(st);
-  }
-
   function el(tag, css, text) {
     var d = document.createElement(tag);
     if (css) d.style.cssText = css;
@@ -148,7 +133,6 @@
 
     // EULA checkbox (required before creating)
     var eulaBox = el('div', 'margin-bottom:1rem;');
-    addStyle();
     var eulaLabel = el('label', 'display:inline-flex;gap:0.6rem;align-items:center;font-size:0.9rem;color:var(--text);cursor:pointer;');
     var eula = el('input', '');
     eula.type = 'checkbox';

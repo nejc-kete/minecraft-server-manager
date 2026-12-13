@@ -53,7 +53,7 @@
   document.head.appendChild(css);
 
   var $ = function (id) { return document.getElementById(id); };
-  var tok = function () { try { return localStorage.getItem('token') || ''; } catch (e) { return ''; } };
+  var tok = msm.token;
   var page = document.body;
 
   // ---- ⋯ menu
@@ -119,14 +119,7 @@
   var input = $('terminalInput');
   var placeholder = input ? input.placeholder : '';
 
-  function ago(ts) {
-    if (!ts) return 'Never';
-    var s = Date.now() / 1000 - ts;
-    if (s < 90) return 'Just now';
-    if (s < 3600) return Math.round(s / 60) + ' min ago';
-    if (s < 86400) { var h = Math.round(s / 3600); return h + (h === 1 ? ' hour ago' : ' hours ago'); }
-    var d = Math.round(s / 86400); return d === 1 ? 'Yesterday' : d + ' days ago';
-  }
+  function ago(ts) { return ts ? msm.ago(ts * 1000, true) : 'Never'; }
   function packName(v) {
     v = String(v || '');
     if (/^curseforge-/i.test(v)) return v.replace(/^curseforge-/i, '').replace(/\.zip$/i, '').replace(/\s+-\s+v?(\d)/, ' v$1');
@@ -137,7 +130,7 @@
   // The panel answers this itself. The login is
   // the session cookie; a stored 'cookie' placeholder is never sent as a token.
   function panelFetch(path, opts) {
-    var t = ''; try { t = localStorage.getItem('token') || ''; } catch (e) {}
+    var t = msm.token();
     var h = t && t !== 'cookie' ? { Authorization: 'Bearer ' + t } : {};
     return fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: h }));
   }
