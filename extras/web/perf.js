@@ -1,4 +1,4 @@
-/* mc-web-manager UI add-on: lighter background polling + hides the Schedule tab.
+/* mc-web-manager UI add-on: lighter background polling.
  * - Console polling (every 1 s) only runs while the Terminal tab is open and the
  *   browser tab is visible; it catches up at once when you come back.
  * - Server info / metrics / dashboard stats / card stats pause while the browser
@@ -10,9 +10,6 @@
   // Older logins stored the real token in browser storage; swap it for the placeholder
   // (the HttpOnly mc_session cookie carries the session now).
   try { var t0 = localStorage.getItem('token'); if (t0 && t0 !== 'cookie') localStorage.setItem('token', 'cookie'); } catch (e) {}
-  var css = document.createElement('style');
-  css.textContent = 'button.tab[onclick*="\'schedule\'"],#section-schedule,.nav-item[onclick*="templates"],.mobile-menu-item[onclick*="templates"]{display:none!important}';
-  document.head.appendChild(css);
 
   // Sidebar "Create server": outlined instead of a solid green block, so the page's own
   // main button (e.g. Start) stays the most prominent thing on screen.
@@ -24,7 +21,6 @@
   document.addEventListener('DOMContentLoaded', function () {
     Array.prototype.forEach.call(document.querySelectorAll('.add-server-btn span'), function (s) { if (/Create New Server/.test(s.textContent)) s.textContent = 'Create server'; });
   });
-  if (typeof window.loadSchedule === 'function') window.loadSchedule = function () {};
 
 
   // Avatars: a user without a picture gets a broken image. Show a green letter instead

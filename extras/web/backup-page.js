@@ -14,10 +14,8 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmBk{padding:1rem;font-size:.9rem}',
     '#msmBk .top{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}',
     '#msmBk h3{margin:0}',
-    '#msmBk .mut{color:var(--text-muted);font-size:.8rem}',
     '#msmBk .set{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-top:1rem}',
     '#msmBk .set input{background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;color:var(--text);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85rem;padding:.35rem .55rem;outline:0}',
     '#msmBk .set input:focus{border-color:var(--accent-green)}#msmBk .set input.bad{border-color:var(--accent-red)}',
@@ -45,7 +43,7 @@
     dl: '<path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 11l5 5l5-5M12 4v12"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'
   };
-  function ic(n, s) { return '<svg width="' + (s || 16) + '" height="' + (s || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[n] + '</svg>'; }
+  function ic(n, s) { return msm.svg(P[n], s); }
 
   var ui = document.createElement('div');
   ui.id = 'msmBk';

@@ -7,14 +7,12 @@
  */
 (function () {
   'use strict';
-  if (typeof serverId === 'undefined' || typeof window.installVersion !== 'function') return;
+  if (typeof serverId === 'undefined') return;
   var SID = serverId, API = '/servers/' + encodeURIComponent(SID) + '/update/schedule';
 
   var css = document.createElement('style');
   css.textContent = [
     '#msmVerCard{position:fixed;left:16px;bottom:16px;width:228px;box-sizing:border-box;background:#222;border:1px solid #383838;border-radius:8px;padding:.6rem .7rem;z-index:8000;cursor:pointer;color:#f2f2f2;box-shadow:0 8px 24px rgba(0,0,0,.35)}',
-    '#msmVerCard:hover{border-color:#22c55e}',
-    '#msmVerCard .t{display:flex;align-items:center;gap:.45rem;font-size:.8rem;font-weight:600}',
     '#msmVerCard .t span:last-child{margin-left:auto;color:#9b9b9b;font-weight:400;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.72rem}',
     '#msmVerCard .s{font-size:.72rem;color:#9b9b9b;margin:.25rem 0 .4rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.msmv-bar{height:4px;background:#2c2c2c;border-radius:3px;overflow:hidden;position:relative}',
@@ -56,8 +54,8 @@
   function openModal() {
     if (document.getElementById('msmvOv')) return;
     var card = document.getElementById('msmVerCard'); if (card) card.remove();
-    var ov = el('div', 'msmip-ov'); ov.id = 'msmvOv';
-    var d = el('div', 'msmip-dlg msmv-big'); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+    var ov = el('div', 'msm-ov'); ov.id = 'msmvOv';
+    var d = el('div', 'msm-box msmip-dlg msmv-big'); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
     var x = el('button', 'msmip-x'); x.type = 'button'; x.innerHTML = X; x.setAttribute('aria-label', 'Close, installation continues'); x.addEventListener('click', minimize);
     d.appendChild(x); d.appendChild(el('h3', '', 'Installing ' + job.label));
     d.appendChild(el('div', 'msmip-sub', 'Backup, stop, install, start. Big modpacks can take several minutes.'));

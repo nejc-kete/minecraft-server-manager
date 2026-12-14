@@ -12,14 +12,10 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmPl{padding:1rem;font-size:.9rem}',
-    '#msmPl .row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}',
     '#msmPl .seg{display:flex;gap:2px;background:var(--bg-dark);border:1px solid var(--border);border-radius:8px;padding:3px;flex-wrap:wrap}',
     '#msmPl .seg button{background:none;border:0;color:var(--text-muted);font:inherit;font-size:.82rem;padding:.35rem .75rem;border-radius:6px;cursor:pointer}',
     '#msmPl .seg button:hover{color:var(--text)}#msmPl .seg button.on{background:#2c2c2c;color:var(--text)}',
     '#msmPl .seg b{font-weight:400;color:#6b6b6b;margin-left:.35rem}',
-    '#msmPl .in{display:flex;align-items:center;gap:.4rem;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .6rem;height:34px;box-sizing:border-box}',
-    '#msmPl .in:focus-within{border-color:var(--accent-green)}',
     '#msmPl .in input,#msmPl .in select{background:transparent;border:0;outline:0;color:var(--text);font:inherit;min-width:0}',
     '#msmPl .in select option{background:#222}',
     '#msmPl .note{display:flex;align-items:center;gap:.5rem;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:.5rem .75rem;margin-top:.75rem;font-size:.8rem;color:var(--text-muted)}',

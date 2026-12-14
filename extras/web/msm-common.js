@@ -7,6 +7,7 @@
  *                        cap = start with a capital letter
  *   msm.dhms(seconds)    seconds -> "1d:02h:03m:04s"
  *   msm.parseDhms(text)  "1d:02h:03m:04s" -> seconds, or null if not in that form
+ *   msm.svg(paths, size, stroke)  an outline icon from 24x24 path markup
  */
 (function () {
   'use strict';
@@ -38,6 +39,11 @@
       var m = /^\s*(\d{1,3})d\s*:\s*(\d{1,2})h\s*:\s*(\d{1,2})m\s*:\s*(\d{1,2})s\s*$/i.exec(v || '');
       if (!m || +m[2] > 23 || +m[3] > 59 || +m[4] > 59) return null;
       return +m[1] * 86400 + +m[2] * 3600 + +m[3] * 60 + +m[4];
+    },
+    svg: function (paths, size, stroke) {
+      size = size || 16;
+      return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (stroke || 2) +
+        '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
     }
   };
 })();

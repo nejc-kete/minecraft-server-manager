@@ -6,7 +6,6 @@
  */
 (function () {
   'use strict';
-  if (typeof window.loadServerConfig !== 'function' || typeof window.saveServerConfig !== 'function') return;
   var sec = document.getElementById('section-config');
   if (!sec) return;
 
@@ -19,7 +18,6 @@
     '@media(max-width:900px){#msmCfg .g{grid-template-columns:repeat(2,minmax(0,1fr))}}',
     '@media(max-width:560px){#msmCfg .g{grid-template-columns:minmax(0,1fr)}}',
     '#msmCfg label.l{display:block;font-size:.8rem;color:var(--text-muted);margin-bottom:.3rem}',
-    '#msmCfg .in{display:flex;align-items:center;gap:.4rem;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .6rem;min-height:36px;box-sizing:border-box}',
     '#msmCfg .in:focus-within{border-color:var(--accent-green)}',
     '#msmCfg .in.bad{border-color:var(--accent-red)}',
     '#msmCfg .in input,#msmCfg .in select{flex:1;min-width:0;background:transparent;border:0;outline:0;color:var(--text);font:inherit;padding:.45rem 0}',

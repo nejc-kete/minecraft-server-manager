@@ -40,8 +40,7 @@
     '.terminal-input:disabled{opacity:.55;cursor:not-allowed}',
     '.msm-stopped-cards .send-btn{opacity:.45;pointer-events:none}',
     '#msmMemWarn{display:none;gap:.55rem;align-items:flex-start;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.07);color:#fbbf24;border-radius:8px;padding:.65rem .8rem;font-size:.85rem;margin:.75rem 0}',
-    '#msmOptBg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px}',
-    '#msmOpt{background:var(--bg-card,#1e1e1e);border:1px solid var(--border);border-radius:12px;width:100%;max-width:460px;padding:1.25rem 1.4rem;font-size:.9rem;box-shadow:0 12px 40px rgba(0,0,0,.5)}',
+    '#msmOpt{font-size:.9rem}',
     '#msmOpt h3{margin:0 0 1rem;font-size:1.1rem}',
     '#msmOpt .row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;border-top:1px solid #2c2c2c}',
     '#msmOpt .sub{display:block;font-size:.76rem;color:var(--text-muted);margin-top:.2rem}',
@@ -214,9 +213,9 @@
   var fmtDhms = msm.dhms, parseDhms = msm.parseDhms;
   async function openOptions() {
     var o = await loadOpts(true) || {};
-    var bg = document.createElement('div'); bg.id = 'msmOptBg';
+    var bg = document.createElement('div'); bg.id = 'msmOptBg'; bg.className = 'msm-ov';
     var jv = o.jvm || {};
-    bg.innerHTML = '<div id="msmOpt" role="dialog" aria-modal="true" aria-labelledby="msmOptT"><h3 id="msmOptT">Server options</h3>' +
+    bg.innerHTML = '<div id="msmOpt" class="msm-box" role="dialog" aria-modal="true" aria-labelledby="msmOptT"><h3 id="msmOptT">Server options</h3>' +
       '<div class="row"><span>Stop when nobody is playing<span class="sub">Frees the server\'s memory after this long with nobody online. At least 5 minutes · 0d:00h:00m:00s = never</span></span><input type="text" id="msmIdle" spellcheck="false" autocomplete="off" placeholder="0d:00h:30m:00s" aria-label="Stop when nobody is playing"></div>' +
       '<label class="row"><span>Recommended Java settings<span class="sub" id="msmJvSub">Tuned memory settings (Aikar\'s flags) for smoother play. Takes effect at the next start.</span></span><span class="switch"><input type="checkbox" id="msmJv"><span class="slider"></span></span></label>' +
       '<div class="row"><span>Free game files from memory after it stops<span class="sub">A stopped server doesn\'t need its mods and world in memory. 0d:00h:00m:00s frees them right away; a longer time keeps them for a quick restart; <b>never</b> always keeps them. They stay on disk either way.</span></span><input id="msmGc" type="text" spellcheck="false" autocomplete="off" aria-label="Free game files from memory after" placeholder="0d:00h:00m:00s"></div>' +

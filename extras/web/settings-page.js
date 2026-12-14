@@ -13,7 +13,7 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmSet{max-width:640px;font-size:.9rem}',
+    '#msmSet #acCard{column-span:all;display:block}',
     '#msmSet .card{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.25rem 1.4rem;margin-bottom:1rem}',
     '#msmSet h3{margin:0 0 .9rem;font-size:1.05rem}',
     '#msmSet .row{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}',
@@ -38,7 +38,8 @@
     '#acList .ac .t{color:var(--text-muted);white-space:nowrap;min-width:5.5rem}',
     '#acList .ac .w{flex:1;min-width:0;overflow-wrap:anywhere}',
     '#acList .ac .u{color:var(--text-muted);font-size:.75rem;white-space:nowrap}',
-    '#acList .ac .f{color:var(--accent-red);font-size:.75rem;margin-left:.35rem}'
+    '#acList .ac .f{color:var(--accent-red);font-size:.75rem;margin-left:.35rem}',
+    '#acList .ac.warn-row .w{color:var(--accent-red)}'
   ].join('\n');
   document.head.appendChild(css);
 
@@ -48,7 +49,7 @@
     warn: '<path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
     key: '<path d="M15 7a2 2 0 1 0 0 .01M21 2l-9.6 9.6M15.5 7.5L19 11l2-2-3.5-3.5"/><circle cx="7.5" cy="15.5" r="5.5"/>'
   };
-  function ic(n, s) { return '<svg width="' + (s || 15) + '" height="' + (s || 15) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + I[n] + '</svg>'; }
+  function ic(n, s) { return msm.svg(I[n], s || 15); }
   function sw(id) { return '<span class="switch"><input type="checkbox" id="' + id + '"><span class="slider"></span></span>'; }
 
   var ui = document.createElement('div');
@@ -67,13 +68,12 @@
       '<div class="mut" id="stNote" style="margin-top:.6rem">Updating restarts the panel. Running Minecraft servers are stopped cleanly first (worlds are saved) and started again automatically.</div>' +
       '<div class="saved mut" id="stSaved"></div>' +
     '</div>' +
-    '<div class="card" id="luCard" style="display:none"><h3>Linux updates</h3>' +
-      '<div class="row"><span id="luState" class="mut">Loading…</span>' +
-      '<button class="ib" id="luNow" type="button" style="margin-left:auto">' + ic('refresh') + 'Install now</button></div>' +
-      '<label class="ln switch-row"><span>Install updates automatically<span class="sub">Every night: security fixes and Debian updates, including nginx, OpenSSL and Java. Java waits while a Minecraft server is running.</span></span>' + sw('luAuto') + '</label>' +
-      '<div class="ln"><span>Restart when an update needs it<span class="sub">For example a new kernel. Only when nobody is playing; servers stop cleanly and start again afterwards.</span></span><select id="luReboot" aria-label="When the machine may restart for updates">' +
-        '<option value="off">Never (I restart myself)</option><option value="2">Between 02:00 and 04:00</option><option value="3">Between 03:00 and 05:00</option><option value="4">Between 04:00 and 06:00</option><option value="5">Between 05:00 and 07:00</option></select></div>' +
-      '<div class="saved mut" id="luMsg"></div>' +
+    '<div class="card"><h3>CurseForge API key</h3>' +
+      '<div class="row"><span id="stKey" class="mut">Loading…</span><span id="stKeyTest" class="mut"></span>' +
+      '<button class="ib" id="stTest" type="button" style="margin-left:auto">' + ic('key') + 'Test key</button></div>' +
+      '<div class="row" style="margin-top:.8rem"><input type="password" id="stNewKey" placeholder="Paste a new key to replace it" autocomplete="off" style="flex:1;min-width:200px"><button class="btn btn-primary" id="stSaveKey" type="button">Save</button></div>' +
+      '<div class="mut" style="margin-top:.45rem">Get a free key at <a href="https://console.curseforge.com/" target="_blank" rel="noopener noreferrer" style="color:inherit">console.curseforge.com</a></div>' +
+      '<div class="saved mut" id="stKeyMsg"></div>' +
     '</div>' +
     '<div class="card" id="cmCard"><h3>Memory cache</h3>' +
       '<div class="row"><span><span class="ver" id="cmNow">…</span> <span class="mut" id="cmTot"></span></span>' +
@@ -86,17 +86,18 @@
       '<label class="ln switch-row cm-sub" style="display:none"><span>Include running servers<span class="sub">Otherwise only their backups are freed. Running servers read their files again afterwards, which can cause a short lag.</span></span>' + sw('cmRun') + '</label>' +
       '<div class="saved mut" id="cmMsg"></div>' +
     '</div>' +
-    '<div class="card"><h3>CurseForge API key</h3>' +
-      '<div class="row"><span id="stKey" class="mut">Loading…</span><span id="stKeyTest" class="mut"></span>' +
-      '<button class="ib" id="stTest" type="button" style="margin-left:auto">' + ic('key') + 'Test key</button></div>' +
-      '<div class="row" style="margin-top:.8rem"><input type="password" id="stNewKey" placeholder="Paste a new key to replace it" autocomplete="off" style="flex:1;min-width:200px"><button class="btn btn-primary" id="stSaveKey" type="button">Save</button></div>' +
-      '<div class="mut" style="margin-top:.45rem">Get a free key at <a href="https://console.curseforge.com/" target="_blank" rel="noopener noreferrer" style="color:inherit">console.curseforge.com</a></div>' +
-      '<div class="saved mut" id="stKeyMsg"></div>' +
+    '<div class="card" id="luCard" style="display:none"><h3>Linux updates</h3>' +
+      '<div class="row"><span id="luState" class="mut">Loading…</span>' +
+      '<button class="ib" id="luNow" type="button" style="margin-left:auto">' + ic('refresh') + 'Install now</button></div>' +
+      '<label class="ln switch-row"><span>Install updates automatically<span class="sub">Every night: security fixes and Debian updates, including nginx, OpenSSL and Java. Java waits while a Minecraft server is running.</span></span>' + sw('luAuto') + '</label>' +
+      '<div class="ln"><span>Restart when an update needs it<span class="sub">For example a new kernel. Only when nobody is playing; servers stop cleanly and start again afterwards.</span></span><select id="luReboot" aria-label="When the machine may restart for updates">' +
+        '<option value="off">Never (I restart myself)</option><option value="2">Between 02:00 and 04:00</option><option value="3">Between 03:00 and 05:00</option><option value="4">Between 04:00 and 06:00</option><option value="5">Between 05:00 and 07:00</option></select></div>' +
+      '<div class="saved mut" id="luMsg"></div>' +
     '</div>';
   // Activity card (panel 0.0.93+, admins): who changed what, and when
   var act = document.createElement('div');
   act.className = 'card'; act.id = 'acCard'; act.style.display = 'none';
-  act.innerHTML = '<div class="row"><h3 style="margin:0">Activity</h3><button class="ib" id="acMore" type="button" style="margin-left:auto">Show more</button></div>' +
+  act.innerHTML = '<div class="row"><h3 style="margin:0">Activity</h3><button class="ib" id="acLess" type="button" style="margin-left:auto;display:none">Show less</button><button class="ib" id="acMore" type="button">Show more</button></div>' +
     '<div class="mut" style="margin:.35rem 0 .6rem">Changes made through the panel, newest first: who did it, when and from which address.</div><div id="acList"></div>';
   ui.appendChild(act);
   oldWrap.style.display = 'none';
@@ -352,11 +353,12 @@
   $('luNow').addEventListener('click', function () { luSave({ install_now: true }, 'Starting…'); });
 
   // ---- Activity ----
-  var acLimit = 30;
+  var acLimit = 5;
   function acDescribe(e) {
     var p = String(e.path || ''), m = String(e.method || ''), ok = e.status < 400, x;
     var srv = function (id) { return decodeURIComponent(id); };
-    if (p === '/login') return ok ? 'Signed in' : 'Failed sign-in attempt';
+    if (p === '/login') return ok ? 'Signed in' : 'Failed sign-in (wrong username or password)';
+    if (p === '/login/2fa') return 'Failed sign-in (wrong 2FA code)';
     if ((x = p.match(/^\/servers\/([^/]+)\/(start|stop|restart)$/))) return { start: 'Started ', stop: 'Stopped ', restart: 'Restarted ' }[x[2]] + srv(x[1]);
     if ((x = p.match(/^\/servers\/([^/]+)\/cmd$/))) return 'Sent a console command to ' + srv(x[1]);
     if ((x = p.match(/^\/servers\/([^/]+)\/restore\//))) return 'Restored a backup of ' + srv(x[1]);
@@ -388,18 +390,21 @@
       var d = await r.json(), list = $('acList'); act.style.display = '';
       list.textContent = '';
       (d.items || []).forEach(function (e) {
-        var row = document.createElement('div'); row.className = 'ac';
+        var row = document.createElement('div'); row.className = 'ac'; var p0 = String(e.path || '');
+        if (e.status >= 400 && (p0 === '/login' || p0 === '/login/2fa')) row.classList.add('warn-row');
         var t = document.createElement('span'); t.className = 't'; t.textContent = ago(e.at); t.title = new Date(e.at).toLocaleString();
         var w = document.createElement('span'); w.className = 'w'; w.textContent = acDescribe(e);
-        if (e.status >= 400) { var f = document.createElement('span'); f.className = 'f'; f.textContent = 'failed'; w.appendChild(f); }
-        var u = document.createElement('span'); u.className = 'u'; u.textContent = (e.user || (e.path === '/login' ? '' : 'unknown')) + (e.ip ? ' · ' + e.ip : '');
+        if (e.status >= 400 && p0 !== '/login' && p0 !== '/login/2fa') { var f = document.createElement('span'); f.className = 'f'; f.textContent = 'failed'; w.appendChild(f); }
+        var u = document.createElement('span'); u.className = 'u'; u.textContent = (e.user || (p0 === '/login' ? '' : 'unknown')) + (e.ip ? ' · ' + e.ip : '');
         row.appendChild(t); row.appendChild(w); row.appendChild(u); list.appendChild(row);
       });
       if (!(d.items || []).length) list.innerHTML = '<div class="mut">Nothing recorded yet.</div>';
       $('acMore').style.display = (d.items || []).length < acLimit ? 'none' : '';
+      $('acLess').style.display = acLimit > 5 ? '' : 'none';
     } catch (e) { act.style.display = 'none'; }
   }
-  $('acMore').addEventListener('click', function () { acLimit += 50; acLoad(); });
+  $('acMore').addEventListener('click', function () { acLimit += 20; acLoad(); });
+  $('acLess').addEventListener('click', function () { acLimit = 5; acLoad(); });
 
   // the panel calls these by name when the pane opens
   window.loadManagerStatus = function () { cmLoad(); acLoad(); luLoad(); return load(); };

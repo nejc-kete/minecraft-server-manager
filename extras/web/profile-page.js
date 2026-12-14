@@ -13,7 +13,6 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmProf{max-width:640px;font-size:.9rem}',
     '#msmProf .card{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.25rem 1.4rem;margin-bottom:1rem}',
     '#msmProf h3{margin:0 0 1rem;font-size:1.05rem}',
     '#msmProf .row{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}',
@@ -21,7 +20,7 @@
     '#msmProf .mut{color:var(--text-muted);font-size:.8rem}',
     '#msmProf label.l{display:block;font-size:.8rem;color:var(--text-muted);margin:.9rem 0 .3rem}',
     '#msmProf .in{display:flex;align-items:center;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .4rem 0 .6rem;height:38px;box-sizing:border-box}',
-    '#msmProf .in:focus-within{border-color:var(--accent-green)}#msmProf .in.bad{border-color:var(--accent-red)}',
+    '#msmProf .in.bad{border-color:var(--accent-red)}',
     '#msmProf .in input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:var(--text);font:inherit}',
     '#msmProf .eye{background:none;border:0;color:var(--text-muted);cursor:pointer;padding:.3rem;display:flex;border-radius:4px}#msmProf .eye:hover{color:var(--text)}',
     '#msmProf .tick{color:var(--accent-green);display:none;padding:0 .3rem}#msmProf .tick.on{display:flex}',

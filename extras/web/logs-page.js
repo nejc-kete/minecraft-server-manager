@@ -12,9 +12,6 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmLogs{padding:1rem;font-size:.9rem}',
-    '#msmLogs .row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}',
-    '#msmLogs .in{display:flex;align-items:center;gap:.4rem;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .6rem;min-height:36px;box-sizing:border-box}',
     '#msmLogs .in:focus-within{border-color:var(--accent-green)}',
     '#msmLogs .in input,#msmLogs .in select{background:transparent;border:0;outline:0;color:var(--text);font:inherit;padding:.45rem 0;min-width:0}',
     '#msmLogs .in select{cursor:pointer}#msmLogs .in select option{background:#222}',
@@ -50,7 +47,7 @@
     download: '<path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M7 11l5 5l5-5M12 4v12"/>',
     wrap: '<path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4l2-2m0 4l-2-2M4 18h5"/>'
   };
-  function ic(n) { return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SVG[n] + '</svg>'; }
+  function ic(n) { return msm.svg(SVG[n]); }
 
   var ui = document.createElement('div');
   ui.id = 'msmLogs';

@@ -14,7 +14,6 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmUsr{max-width:760px;font-size:.9rem}',
     '#msmUsr .card{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:1.25rem 1.4rem;margin-bottom:1rem}',
     '#msmUsr h3{margin:0 0 .6rem;font-size:1.05rem;display:flex;align-items:center;gap:.5rem}',
     '#msmUsr .mut{color:var(--text-muted);font-size:.8rem;font-weight:400}',
@@ -44,7 +43,7 @@
     lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'
   };
-  function ic(n) { return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[n] + '</svg>'; }
+  function ic(n) { return msm.svg(ICON[n]); }
 
   var ui = document.createElement('div');
   ui.id = 'msmUsr';

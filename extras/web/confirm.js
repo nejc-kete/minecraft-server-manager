@@ -12,8 +12,6 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '.msm-ov{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:10000;padding:1rem;animation:msmFade .12s ease-out}',
-    '.msm-dlg{background:#222222;border:1px solid #383838;border-radius:12px;width:100%;max-width:420px;padding:1.4rem 1.5rem 1.2rem;color:#f2f2f2;box-shadow:0 20px 50px rgba(0,0,0,.5);animation:msmPop .14s ease-out}',
     '.msm-dlg h3{margin:0 0 .5rem;font-size:1.1rem;display:flex;align-items:center;gap:.6rem}',
     '.msm-dlg .msm-ic{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;flex:none;background:rgba(239,68,68,.12);color:#ef4444}',
     '.msm-dlg .msm-ic.ok{background:rgba(34,197,94,.12);color:#22c55e}',
@@ -33,8 +31,6 @@
     '.msm-toasts{position:fixed;right:1rem;bottom:1rem;display:flex;flex-direction:column;gap:.5rem;z-index:10001}',
     '.msm-toast{background:#222222;border:1px solid #383838;border-left:3px solid #22c55e;color:#f2f2f2;padding:.65rem .9rem;border-radius:6px;font-size:.88rem;box-shadow:0 8px 24px rgba(0,0,0,.4);animation:msmPop .14s ease-out;max-width:360px}',
     '.msm-toast.error{border-left-color:#ef4444}',
-    '@keyframes msmFade{from{opacity:0}to{opacity:1}}',
-    '@keyframes msmPop{from{opacity:0;transform:translateY(6px) scale(.98)}to{opacity:1;transform:none}}'
   ].join('\n');
   document.head.appendChild(css);
 
@@ -48,7 +44,7 @@
     return new Promise(function (resolve) {
       var prevFocus = document.activeElement;
       var ov = t('div', 'msm-ov');
-      var dlg = t('div', 'msm-dlg');
+      var dlg = t('div', 'msm-box msm-dlg');
       dlg.setAttribute('role', 'alertdialog');
       dlg.setAttribute('aria-modal', 'true');
       var h = t('h3');
@@ -128,7 +124,7 @@
   }
 
   // Server page: replace deleteServer() (uses the page's global serverId)
-  if (typeof window.deleteServer === 'function' && typeof serverId !== 'undefined') {
+  if (typeof serverId !== 'undefined') {
     window.deleteServer = async function () {
       var id = serverId;
       var ok = await window.msmConfirm({

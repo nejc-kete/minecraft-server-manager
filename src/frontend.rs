@@ -233,6 +233,22 @@ pub const COMMON_CSS: &str = r##"        /* User menu (opened from the top bar p
         .switch input:checked + .slider::before { transform: translateX(20px); background: #fff; }
         .switch input:focus-visible + .slider { outline: 2px solid var(--accent-green); outline-offset: 2px; }
         .switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
+        /* Pop-up windows: one backdrop and one box for every dialog */
+        .msm-ov { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 10000; padding: 1rem; animation: msmFade .12s ease-out; }
+        .msm-box { position: relative; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; width: 100%; max-width: 440px; padding: 1.4rem 1.5rem; color: var(--text); box-shadow: 0 20px 50px rgba(0,0,0,.5); animation: msmPop .14s ease-out; }
+        @keyframes msmFade { from { opacity: 0 } to { opacity: 1 } }
+        @keyframes msmPop { from { opacity: 0; transform: translateY(6px) scale(.98) } to { opacity: 1; transform: none } }
+        /* Rules shared by several page scripts (written once here) */
+        :is(#msmVerCard, #msmipCard):hover { border-color:#22c55e }
+        :is(#msmVerCard, #msmipCard) .t { display:flex;align-items:center;gap:.45rem;font-size:.8rem;font-weight:600 }
+        :is(#msmCfg, #msmLogs) .in { display:flex;align-items:center;gap:.4rem;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .6rem;min-height:36px;box-sizing:border-box }
+        :is(#msmFl, #msmPl, #msmProf) .in:focus-within { border-color:var(--accent-green) }
+        :is(#msmProf, #msmSet, #msmUsr) { max-width:1240px;font-size:.9rem;column-width:440px;column-gap:1rem }
+        :is(#msmProf, #msmSet, #msmUsr) .card { break-inside:avoid;display:inline-block;width:100%;vertical-align:top }
+        :is(#msmBk, #msmUpd) .mut { color:var(--text-muted);font-size:.8rem }
+        :is(#msmBk, #msmFl, #msmLogs, #msmPl) { padding:1rem;font-size:.9rem }
+        :is(#msmFl, #msmLogs, #msmPl) .row { display:flex;align-items:center;gap:.5rem;flex-wrap:wrap }
+        :is(#msmFl, #msmPl) .in { display:flex;align-items:center;gap:.4rem;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .6rem;height:34px;box-sizing:border-box }
         /* Shared form pieces (instead of the same inline style everywhere) */
         .ui-input { width: 100%; padding: 0.5rem; background: var(--bg-dark); border: 1px solid var(--border); color: var(--text); border-radius: 4px; }
         .ui-label { display: block; margin-bottom: 0.3rem; color: var(--text-muted); font-size: 0.85rem; }
@@ -1671,10 +1687,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M6 6h12M6 12h12M6 18h12"/></svg>
                     Servers
                 </div>
-                <div class="nav-item" onclick="showSection('templates')" id="nav-templates">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                    Templates
-                </div>
                 <div class="nav-item" onclick="showSection('settings')" id="nav-settings">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                     Settings
@@ -1839,12 +1851,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 </div>
                 <div id="serversGrid" class="servers-grid"></div>
             </div>
-            <div id="section-templates" class="section" style="display:none;">
-                <div class="page-header">
-                    <h1>Templates</h1>
-                    <p class="welcome-msg">Server templates coming soon</p>
-                </div>
-            </div>
 
             <!-- Settings Section -->
             <div id="section-settings" class="section" style="display:none;">
@@ -1921,10 +1927,8 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
             await Promise.all([loadProfile(), loadApiKey(), loadSettingsUsers(), loadManagerStatus()]);
         }
 
-        async function loadApiKey() {} // replaced by a page script
  // replaced by a page script
 
-                async function loadProfile() {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -1934,7 +1938,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
         // ---- user management (admin) ----
 
-        async function loadSettingsUsers() {} // replaced by a page script
  // replaced by a page script
 
 
@@ -1944,7 +1947,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
 
         // ---- server settings (admin) ----
         // ---- manager self-update ----
-        async function loadManagerStatus() {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -2717,7 +2719,7 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
                 if (b) b.style.display = 'none';
             }
             loadServers();
-            const validSections = ['dashboard', 'servers', 'templates', 'settings'];
+            const validSections = ['dashboard', 'servers', 'settings'];
             const hashSection = (window.location.hash || '').replace('#', '');
             showSection(validSections.includes(hashSection) ? hashSection : 'dashboard');
             // "Create New Server" on a server page redirects here with ?create=1,
@@ -2759,10 +2761,6 @@ pub const HTML_DASHBOARD: &str = r##"<!DOCTYPE html>
         <div class="mobile-menu-item" onclick="mobileNav('servers')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M6 6h12M6 12h12M6 18h12"/></svg>
             Servers
-        </div>
-        <div class="mobile-menu-item" onclick="mobileNav('templates')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            Templates
         </div>
         <div class="mobile-menu-item" onclick="mobileNav('settings')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>

@@ -923,10 +923,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M6 6h12M6 12h12M6 18h12"/></svg>
                     Servers
                 </div>
-                <div class="nav-item" onclick="window.location.href='/dashboard#templates'">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                    Templates
-                </div>
                 <div class="nav-item" onclick="window.location.href='/dashboard#settings'">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                     Settings
@@ -1000,9 +996,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                 <button class="tab" onclick="switchTab(event, 'logs')">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Logs
                 </button>
-                <button class="tab" onclick="switchTab(event, 'schedule')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Schedule
-                </button>
                 <button class="tab" onclick="switchTab(event, 'backup')">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Backup
                 </button>
@@ -1042,13 +1035,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
 
             <div id="section-logs" class="tab-section">
                 <div hidden></div>
-            </div>
-            <div id="section-schedule" class="tab-section">
-                <div class="empty-state">
-                    <h3>Schedule</h3>
-                    <p>Scheduled tasks will appear here.</p>
-                    <div id="scheduleList">Loading schedule...</div>
-                </div>
             </div>
             <div id="section-backup" class="tab-section">
                 <div hidden></div>
@@ -1170,7 +1156,7 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             document.querySelectorAll('.tab-section').forEach(s => s.classList.remove('active'));
             document.getElementById('section-' + section).classList.add('active');
             if (section === 'metrics') { loadMetrics(); }
-            if (section === 'settings') { loadApiKey(); }
+
             if (section === 'players') { loadPlayers(); }
             if (section === 'update') { checkAllUpdates(); }
         }
@@ -1201,7 +1187,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
         }
 
         let currentPlayerTab = 'known_players';
-        async function loadPlayers() {} // replaced by a page script
  // replaced by a page script
 
 
@@ -1504,7 +1489,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             } catch (e) { console.error('Failed to load metrics:', e); }
         }
 
-        async function loadApiKey() {} // replaced by a page script
  // replaced by a page script
         function fmtStarted(ts) {
             if (!ts) return '\u2014';
@@ -1596,7 +1580,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             }
         }
 
-        async function deleteServer() {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -1631,24 +1614,19 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             }
         }
 
-        async function loadLogs() {} // replaced by a page script
  // replaced by a page script
 
-        async function loadSelectedLog() {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
 
-        async function loadLogsConfig() {} // replaced by a page script
  // replaced by a page script
 
-        async function saveLogsConfig() {} // replaced by a page script
  // replaced by a page script
 
         let currentEditingFile = null;
         let currentPath = '';
 
-        async function loadFiles(path) {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -1719,14 +1697,11 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
 
 
 
-        async function loadBackups() {} // replaced by a page script
  // replaced by a page script
-        async function loadServerConfig() {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
 
-        async function saveServerConfig() {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -1736,23 +1711,18 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
 
 
 
-        async function loadBackupConfig(event) {} // replaced by a page script
  // replaced by a page script
 
-        async function saveBackupConfig(event) {} // replaced by a page script
  // replaced by a page script
 
-        async function createBackup(event) {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
 
-        async function restoreBackup(event, name) {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
 
-        async function deleteBackup(event, name) {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -1778,7 +1748,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                 if (res.ok) {
                     alert('Discord webhook saved!');
                     loadDiscordConfig();
-            loadApiKey();
                 } else {
                     const data = await res.json();
                     alert('Failed to save: ' + (data.error || 'Unknown error'));
@@ -1798,7 +1767,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             } catch (e) { console.error('Failed to test Discord webhook:', e); }
         }
 
-        async function loadSchedule(event) {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -1949,7 +1917,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             }
         }
 
-        async function installVersion(event, fileId) {} // replaced by a page script
  // replaced by a page script
  // replaced by a page script
  // replaced by a page script
@@ -2001,7 +1968,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
             setInterval(pollConsole, 1000);
             loadServerConfig();
             loadFiles();
-            loadSchedule();
             loadBackups();
             loadBackupConfig();
             loadPlayers();
@@ -2037,10 +2003,6 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
         <div class="mobile-menu-item" onclick="mobileNavServer('servers')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M6 6h12M6 12h12M6 18h12"/></svg>
             Servers
-        </div>
-        <div class="mobile-menu-item" onclick="mobileNavServer('templates')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            Templates
         </div>
         <div class="mobile-menu-item" onclick="mobileNavServer('settings')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -3101,7 +3063,16 @@ pub async fn login_user(
         Some((_, perm)) if password_ok => {
             // second step: the authenticator code, when the account has 2FA on
             if let Err(msg) = twofa::check_login(&payload.username, payload.otp.as_deref()) {
-                return HttpResponse::Unauthorized().json(json!({"error": msg, "need_otp": true}));
+                let mut resp = HttpResponse::Unauthorized().json(json!({"error": msg, "need_otp": true}));
+                // password right: either the code is still to come (not a failure)
+                // or the code was wrong (its own warning in the activity log)
+                let sent_code = payload.otp.as_deref().is_some_and(|c| !c.trim().is_empty());
+                resp.extensions_mut().insert(if sent_code {
+                    SignIn::BadCode(payload.username.clone())
+                } else {
+                    SignIn::CodeAsked
+                });
+                return resp;
             }
             // passwords stored the old way are re-saved as Argon2id now that we know them
             if password_needs_upgrade(&hash) {
@@ -3125,7 +3096,7 @@ pub async fn login_user(
             let secure = std::env::var("MC_COOKIE_SECURE")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
-            HttpResponse::Ok()
+            let mut resp = HttpResponse::Ok()
                 .cookie(
                     actix_web::cookie::Cookie::build("mc_session", token.clone())
                         .path("/")
@@ -3139,7 +3110,10 @@ pub async fn login_user(
                     "token": token,
                     "username": payload.username,
                     "permission_level": perm
-                }))
+                }));
+            // so the activity log can name who signed in
+            resp.extensions_mut().insert(SignIn::Ok(payload.username.clone()));
+            resp
         }
         _ => HttpResponse::Unauthorized().json(json!({"error": "Invalid credentials"})),
     }
@@ -5273,7 +5247,6 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/players", web::post().to(modify_players))
             .route("/servers/{id}/cmd", web::post().to(send_server_command))
             .route("/servers/{id}/console", web::get().to(get_console_output))
-            .route("/servers/{id}/update", web::post().to(update_server))
             .route("/servers/{id}/update/check", web::get().to(check_modpack_update))
             .route("/servers/{id}/update/link", web::post().to(link_modpack))
             .route("/servers/{id}/update/changelog/{file_id}", web::get().to(modpack_changelog))
@@ -5290,7 +5263,6 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/logs/config", web::post().to(set_logs_config))
             // Server config
             .route("/servers/{id}/files", web::get().to(list_server_files))
-            .route("/servers/{id}/schedule", web::get().to(get_server_schedule))
             // File management
             .route("/servers/{id}/file/{path:.*}", web::get().to(get_server_file))
             .route("/servers/{id}/file/{path:.*}", web::post().to(write_server_file))
@@ -5304,7 +5276,6 @@ async fn main() -> std::io::Result<()> {
             .route("/servers/{id}/backup/config", web::post().to(set_backup_config))
             // File upload/download
             .route("/servers/{id}/download/{path:.*}", web::get().to(download_file))
-            .route("/servers/{id}/upload", web::post().to(upload_file))
             .route("/servers/{id}/upload-raw", web::post().to(upload_raw))
             .route("/servers/{id}/extract-zip", web::post().to(extract_zip))
             .route("/servers/{id}/mkdir", web::post().to(create_directory))
@@ -5498,6 +5469,16 @@ fn record_activity(user: Option<String>, method: &str, path: &str, status: u16, 
     }
 }
 
+/// How a sign-in reply went, for the activity log.
+enum SignIn {
+    /// signed in as this account
+    Ok(String),
+    /// password right, the 2FA code is asked next: not logged
+    CodeAsked,
+    /// password right, wrong 2FA code for this account
+    BadCode(String),
+}
+
 /// Records every request that changes something (POST, PUT, PATCH, DELETE):
 /// the signed-in user, the address it came from and whether it worked. Login
 /// attempts are recorded too, without the username or password.
@@ -5518,6 +5499,15 @@ where
     let ip = req.connection_info().realip_remote_addr().map(|s| s.to_string());
     let res = next.call(req).await?;
     let status = res.status().as_u16();
+    // A sign-in has no user yet when it starts; its reply says how it went.
+    // A wrong username or password stays without a name.
+    let logged = match res.response().extensions().get::<SignIn>() {
+        Some(SignIn::CodeAsked) => None,
+        Some(SignIn::Ok(name)) => Some((Some(name.clone()), path)),
+        Some(SignIn::BadCode(name)) => Some((Some(name.clone()), "/login/2fa".to_string())),
+        None => Some((user, path)),
+    };
+    let Some((user, path)) = logged else { return Ok(res) };
     let _ = web::block(move || record_activity(user, &method, &path, status, ip)).await;
     Ok(res)
 }
@@ -8443,22 +8433,6 @@ async fn set_update_config(data: web::Data<AppState>, path: web::Path<String>, r
     }
 }
 
-async fn update_server(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
-    if let Some(resp) = deny_unless(&http_req, "user") {
-        return resp;
-    }
-    let server_id = path.into_inner();
-    let mut servers = data.servers.write().unwrap_or_else(|e| e.into_inner());
-    match servers.get_mut(&server_id) {
-        Some(s) => {
-            if let Some(name) = req.get("name").and_then(|v| v.as_str()) {
-                s.name = name.to_string();
-            }
-            HttpResponse::Ok().json(json!({"success": true}))
-        }
-        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
-    }
-}
 
 async fn update_server_config(data: web::Data<AppState>, path: web::Path<String>, req: web::Json<serde_json::Value>, http_req: HttpRequest) -> impl Responder {
     if let Some(resp) = deny_unless(&http_req, "user") {
@@ -8766,11 +8740,6 @@ async fn list_server_files(data: web::Data<AppState>, path: web::Path<String>, q
         }
         None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
     }
-}
-
-async fn get_server_schedule(_data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
-    let _server_id = path.into_inner();
-    HttpResponse::Ok().json(json!({"schedule": []}))
 }
 
 
@@ -9315,51 +9284,6 @@ async fn download_file(data: web::Data<AppState>, path: web::Path<(String, Strin
         .into_response(&req)
 }
 
-#[derive(Deserialize)]
-struct UploadFileRequest {
-    filename: String,
-    content: String, // base64 encoded
-}
-
-async fn upload_file(data: web::Data<AppState>, path: web::Path<String>, body: web::Json<UploadFileRequest>, http_req: HttpRequest) -> impl Responder {
-    if let Some(resp) = deny_unless(&http_req, "user") {
-        return resp;
-    }
-    let server_id = path.into_inner();
-    let servers = data.servers.read().unwrap_or_else(|e| e.into_inner());
-    match servers.get(&server_id) {
-        Some(s) => {
-            let file_path = match safe_resolve_path(&s.directory, &body.filename) {
-                Some(p) => p,
-                None => return HttpResponse::Forbidden().json(json!({"error": "Access denied"})),
-            };
-            // Decode base64
-            use base64::Engine;
-            match base64::engine::general_purpose::STANDARD.decode(&body.content) {
-                Ok(contents) => {
-                    if let Some(parent) = file_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    match std::fs::write(&file_path, contents) {
-                        Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "File uploaded"})),
-                        Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
-                    }
-                }
-                Err(_) => {
-                    // Try as plain text
-                    if let Some(parent) = file_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    match std::fs::write(&file_path, &body.content) {
-                        Ok(_) => HttpResponse::Ok().json(json!({"success": true, "message": "File uploaded (text)"})),
-                        Err(e) => HttpResponse::InternalServerError().json(json!({"error": safe_error(e)})),
-                    }
-                }
-            }
-        }
-        None => HttpResponse::NotFound().json(json!({"error": "Server not found"})),
-    }
-}
 
 #[derive(Deserialize)]
 struct RawUploadQuery {

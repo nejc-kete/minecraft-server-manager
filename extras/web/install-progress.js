@@ -14,9 +14,7 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#progressModal{display:none!important}',
-    '.msmip-ov{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:9000;padding:1rem}',
-    '.msmip-dlg{position:relative;background:#222222;border:1px solid #383838;border-radius:12px;width:100%;max-width:440px;padding:1.4rem 1.5rem;color:#f2f2f2;box-shadow:0 20px 50px rgba(0,0,0,.5)}',
+  '#progressModal{display:none!important}',
     '.msmip-dlg h3{margin:0 2rem .35rem 0;font-size:1.1rem}',
     '.msmip-sub{color:#9b9b9b;font-size:.85rem;margin-bottom:1.1rem}',
     '.msmip-x{position:absolute;top:.8rem;right:.8rem;width:30px;height:30px;border-radius:6px;border:none;background:none;color:#9b9b9b;cursor:pointer;display:grid;place-items:center}',
@@ -30,8 +28,6 @@
     '.msmip-err .msmip-step{color:#ef4444}',
     '.msmip-ok .msmip-step{color:#22c55e}',
     '#msmipCard{position:fixed;left:16px;bottom:16px;width:228px;box-sizing:border-box;background:#222222;border:1px solid #383838;border-radius:8px;padding:.6rem .7rem;z-index:8000;cursor:pointer;color:#f2f2f2;box-shadow:0 8px 24px rgba(0,0,0,.35)}',
-    '#msmipCard:hover{border-color:#22c55e}',
-    '#msmipCard .t{display:flex;align-items:center;gap:.45rem;font-size:.8rem;font-weight:600}',
     '#msmipCard .t span:last-child{margin-left:auto;color:#9b9b9b;font-weight:400}',
     '#msmipCard .s{font-size:.72rem;color:#9b9b9b;margin:.25rem 0 .4rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '#msmipCard .msmip-bar{height:4px}',
@@ -61,8 +57,8 @@
   function openModal() {
     closeCard();
     if (document.getElementById('msmipOv')) return;
-    var ov = el('div', 'msmip-ov'); ov.id = 'msmipOv';
-    var d = el('div', 'msmip-dlg'); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+    var ov = el('div', 'msm-ov'); ov.id = 'msmipOv';
+    var d = el('div', 'msm-box msmip-dlg'); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
     var x = el('button', 'msmip-x'); x.type = 'button'; x.innerHTML = X; x.title = 'Close (keeps installing)'; x.setAttribute('aria-label', 'Close, installation continues');
     x.addEventListener('click', minimize);
     d.appendChild(x);

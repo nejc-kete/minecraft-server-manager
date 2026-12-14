@@ -15,14 +15,10 @@
 
   var css = document.createElement('style');
   css.textContent = [
-    '#msmFl{padding:1rem;font-size:.9rem}',
-    '#msmFl .row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}',
     '#msmFl .bc{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;min-width:0;font-size:.92rem}',
     '#msmFl .bc button{background:none;border:0;color:var(--text-muted);cursor:pointer;font:inherit;padding:.15rem .25rem;border-radius:4px}',
     '#msmFl .bc button:hover{color:var(--text);background:rgba(255,255,255,.05)}#msmFl .bc button.cur{color:var(--text);cursor:default;background:none}',
     '#msmFl .bc .sep{color:#4a4a4a}',
-    '#msmFl .in{display:flex;align-items:center;gap:.4rem;background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;padding:0 .6rem;height:34px;box-sizing:border-box}',
-    '#msmFl .in:focus-within{border-color:var(--accent-green)}',
     '#msmFl .in input{background:transparent;border:0;outline:0;color:var(--text);font:inherit;min-width:0;flex:1}',
     '#msmFl .ib{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;height:34px;min-width:34px;padding:0 .65rem;background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--text-muted);cursor:pointer;font:inherit;font-size:.82rem}',
     '#msmFl .ib:hover{color:var(--text);border-color:#4a4a4a}#msmFl .ib.r{color:var(--accent-red)}',
@@ -72,7 +68,7 @@
     extract: '<path d="M4 8v11a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8M3 4h18v4H3zM12 11v6M9 14l3 3l3-3"/>',
     down: '<path d="M6 9l6 6l6-6"/>', upc: '<path d="M6 15l6-6l6 6"/>'
   };
-  function ic(n, s) { return '<svg width="' + (s || 16) + '" height="' + (s || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (n === 'dots' ? 3 : 2) + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[n] + '</svg>'; }
+  function ic(n, s) { return msm.svg(P[n], s, n === 'dots' ? 3 : 2); }
 
   var ui = document.createElement('div');
   ui.id = 'msmFl';
