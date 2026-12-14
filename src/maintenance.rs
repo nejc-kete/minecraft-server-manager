@@ -27,6 +27,9 @@ pub struct CacheSettings {
     pub enabled: bool,
     #[serde(default = "default_every")]
     pub every_hours: u64,
+    /// The same in minutes (newer pages); when set it wins over the hours.
+    #[serde(default)]
+    pub every_minutes: Option<u64>,
     #[serde(default = "yes")]
     pub on_stop: bool,
     #[serde(default = "yes")]
@@ -46,11 +49,19 @@ fn yes() -> bool {
     true
 }
 
+impl CacheSettings {
+    /// How often to free the cache, in minutes (0 = only when a server stops).
+    pub fn every(&self) -> u64 {
+        self.every_minutes.unwrap_or(self.every_hours * 60)
+    }
+}
+
 impl Default for CacheSettings {
     fn default() -> Self {
         CacheSettings {
             enabled: false,
             every_hours: 6,
+            every_minutes: None,
             on_stop: true,
             after_events: true,
             last_run: None,
@@ -379,6 +390,7 @@ fn cache_status() -> serde_json::Value {
     json!({
         "enabled": c.enabled,
         "every_hours": c.every_hours,
+        "every_minutes": c.every(),
         "on_stop": c.on_stop,
         "after_events": c.after_events,
         "running": false,
@@ -417,6 +429,14 @@ pub async fn set_cache(req: HttpRequest, body: web::Json<serde_json::Value>) -> 
             return HttpResponse::BadRequest().json(json!({"error": "every_hours must be 0, 1, 3, 6, 12 or 24"}));
         }
         c.every_hours = v;
+        c.every_minutes = None;
+    }
+    if let Some(v) = body.get("every_minutes").and_then(|v| v.as_u64()) {
+        if v != 0 && !(10..=7 * 24 * 60).contains(&v) {
+            return HttpResponse::BadRequest().json(json!({"error": "Free the cache every 10 minutes to 7 days (or 0 = only when a server stops)"}));
+        }
+        c.every_minutes = Some(v);
+        c.every_hours = v.div_ceil(60);
     }
     if let Some(v) = body.get("on_stop").and_then(|v| v.as_bool()) {
         c.on_stop = v;
@@ -627,8 +647,8 @@ pub async fn set_server_options(
     };
     if let Some(v) = body.get("idle_minutes") {
         let n = v.as_u64().unwrap_or(u64::MAX);
-        if ![0, 10, 15, 30, 60, 120, 240].contains(&n) {
-            return HttpResponse::BadRequest().json(json!({"error": "Choose off, 10, 15, 30, 60, 120 or 240 minutes"}));
+        if n != 0 && !(5..=7 * 24 * 60).contains(&n) {
+            return HttpResponse::BadRequest().json(json!({"error": "Stop after 5 minutes to 7 days with nobody playing (or 0 = off)"}));
         }
         set_idle_minutes(&id, n);
     }
@@ -748,10 +768,10 @@ pub fn spawn_background(state: web::Data<AppState>) {
             prev = snapshot.into_iter().map(|(id, st, _)| (id, st)).collect();
 
             // periodic clear
-            if c.enabled && c.every_hours > 0 {
+            if c.enabled && c.every() > 0 {
                 let due = c
                     .last_run
-                    .map(|t| chrono::Utc::now().timestamp() - t >= (c.every_hours * 3600) as i64)
+                    .map(|t| chrono::Utc::now().timestamp() - t >= (c.every() * 60) as i64)
                     .unwrap_or(true);
                 if due {
                     let reason: &'static str = "on schedule";

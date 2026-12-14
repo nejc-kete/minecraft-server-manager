@@ -27,6 +27,7 @@
     '#msmSet select,#msmSet input[type=password],#msmSet input[type=text]{background:var(--bg-dark);border:1px solid var(--border);border-radius:6px;color:var(--text);font:inherit;padding:.45rem .6rem;outline:0}',
     '#msmSet select:focus,#msmSet input:focus{border-color:var(--accent-green)}',
     '#msmSet select option{background:#222}',
+    '#msmSet input.dur{width:10.5rem;text-align:center;font-variant-numeric:tabular-nums}#msmSet input.dur.bad{border-color:var(--accent-red)}',
     '#msmSet .ib{display:inline-flex;align-items:center;gap:.35rem;height:32px;padding:0 .75rem;background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--text-muted);cursor:pointer;font:inherit;font-size:.82rem}',
     '#msmSet .ib:hover{color:var(--text);border-color:#4a4a4a}#msmSet .ib[disabled]{opacity:.5;cursor:default}',
     '#msmSet .warn{display:flex;gap:.5rem;align-items:flex-start;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.07);color:#fbbf24;border-radius:8px;padding:.6rem .75rem;font-size:.8rem;margin-top:.4rem;line-height:1.45}',
@@ -58,12 +59,10 @@
       '<button class="ib" id="stCheck" type="button" style="margin-left:auto">' + ic('refresh') + 'Check now</button>' +
       '<button class="btn btn-primary" id="stUpdate" type="button" style="display:none">Update to <span id="stLatest"></span></button></div>' +
       '<label class="ln switch-row"><span>Start the panel when the machine boots<span class="sub" id="stBootSub"></span></span>' + sw('stBoot') + '</label>' +
-      '<div class="ln"><span>Check for panel updates</span><select id="stEvery" aria-label="How often to check for panel updates">' +
-        '<option value="0">Off</option><option value="60">Every hour</option><option value="360">Every 6 hours</option><option value="1440">Every day</option><option value="10080">Every week</option></select></div>' +
+      '<div class="ln"><span>Check for panel updates every<span class="sub">At least 1 hour · 0d:00h:00m:00s = off</span></span><input type="text" class="dur" id="stEvery" spellcheck="false" autocomplete="off" placeholder="0d:06h:00m:00s" aria-label="How often to check for panel updates"></div>' +
       '<label class="ln switch-row"><span>Install panel updates by itself<span class="sub">Restarts the panel when an update arrives</span></span>' + sw('stAuto') + '</label>' +
       '<label class="ln switch-row st-safe"><span>Wait until nobody is playing<span class="sub">Tells players in chat, waits for everyone to leave, then updates</span></span>' + sw('stSafe') + '</label>' +
-      '<div class="ln st-safe st-wait"><span>Longest wait<span class="sub">After this, players get a 5-minute warning and it updates anyway</span></span><select id="stWait" aria-label="Longest time an update waits for players to leave">' +
-        '<option value="0">As long as it takes</option><option value="6">6 hours</option><option value="12">12 hours</option><option value="24">1 day</option><option value="48">2 days</option></select></div>' +
+      '<div class="ln st-safe st-wait"><span>Longest wait<span class="sub">After this, players get a 5-minute warning and it updates anyway · 0d:00h:00m:00s = as long as it takes</span></span><input type="text" class="dur" id="stWait" spellcheck="false" autocomplete="off" placeholder="1d:00h:00m:00s" aria-label="Longest time an update waits for players to leave"></div>' +
       '<div class="warn" id="stPending" style="display:none">' + ic('warn', 16) + '<span id="stPendingText"></span></div>' +
       '<div class="mut" id="stNote" style="margin-top:.6rem">Updating restarts the panel. Running Minecraft servers are stopped cleanly first (worlds are saved) and started again automatically.</div>' +
       '<div class="saved mut" id="stSaved"></div>' +
@@ -81,8 +80,7 @@
       '<button class="ib" id="cmFree" type="button" style="margin-left:auto">' + ic('refresh') + 'Free now</button></div>' +
       '<div class="mut" style="margin-top:.35rem">Linux keeps recently used files in memory to make them faster to open, and gives that memory back as soon as a program needs it. Proxmox still counts it as used. Freeing only touches files that are written once and rarely read again: backups, logs, crash reports and panel update downloads. Mods, libraries, configs and worlds always stay cached, because servers need them to start and run quickly.</div>' +
       '<label class="ln switch-row"><span>Free cached server files automatically</span>' + sw('cmOn') + '</label>' +
-      '<div class="ln cm-sub"><span>How often</span><select id="cmEvery" aria-label="How often to free cached server files">' +
-        '<option value="0">Only when a server stops</option><option value="1">Every hour</option><option value="3">Every 3 hours</option><option value="6">Every 6 hours</option><option value="12">Every 12 hours</option><option value="24">Every day</option></select></div>' +
+      '<div class="ln cm-sub"><span>Free them every<span class="sub">At least 10 minutes · 0d:00h:00m:00s = only when a server stops</span></span><input type="text" class="dur" id="cmEvery" spellcheck="false" autocomplete="off" placeholder="0d:06h:00m:00s" aria-label="How often to free cached server files"></div>' +
       '<label class="ln switch-row cm-sub"><span>After updates, backups and new installs<span class="sub">Panel updates, modpack updates, every new backup, and a newly installed server once it\'s done</span></span>' + sw('cmEvt') + '</label>' +
       '<label class="ln switch-row cm-sub"><span>Right after a server stops<span class="sub">Frees that server\'s backups and logs once it has shut down</span></span>' + sw('cmStop') + '</label>' +
       '<label class="ln switch-row cm-sub" style="display:none"><span>Include running servers<span class="sub">Otherwise only their backups are freed. Running servers read their files again afterwards, which can cause a short lag.</span></span>' + sw('cmRun') + '</label>' +
@@ -109,6 +107,22 @@
   var st = null, loading = false;
 
   function ago(when) { return msm.ago(when); }
+  // duration fields: minutes <-> "0d:06h:00m:00s"
+  var LIMITS = {
+    stEvery: [60, 30 * 1440, 'Check at most once an hour and at least every 30 days, or 0d:00h:00m:00s for off.'],
+    stWait: [10, 7 * 1440, 'Wait 10 minutes to 7 days, or 0d:00h:00m:00s for as long as it takes.'],
+    cmEvery: [10, 7 * 1440, 'Free them every 10 minutes to 7 days, or 0d:00h:00m:00s for only when a server stops.']
+  };
+  function setDur(id, minutes) { var f = $(id); f.value = msm.dhms((minutes || 0) * 60); f.classList.remove('bad'); }
+  // minutes, or null (and the reason shown in msgId) if the field isn't valid
+  function readDur(id, msgId) {
+    var f = $(id), sec = msm.parseDhms(f.value), lim = LIMITS[id], m = sec === null ? null : Math.floor(sec / 60);
+    var bad = m === null ? 'Write it as 0d:00h:00m:00s. ' + lim[2] : (m !== 0 && (m < lim[0] || m > lim[1])) ? lim[2] : '';
+    f.classList.toggle('bad', !!bad);
+    if (bad) { var msg = $(msgId); msg.className = 'saved bad'; msg.textContent = bad; f.focus(); return null; }
+    f.value = msm.dhms(m * 60);
+    return m;
+  }
   function render(d) {
     st = d; loading = true;
     $('stVer').textContent = d.current_version || 'unknown';
@@ -124,14 +138,10 @@
     if (d.auto_start_error) { bs.className = 'sub bad'; bs.textContent = d.auto_start_error; }
     else if (d.auto_start && d.auto_start_effective === false) { bs.className = 'sub bad'; bs.textContent = "It won't start on boot yet"; }
     else bs.textContent = '';
-    var mins = d.auto_check ? (d.update_check_interval_minutes || 0) : 0;
-    var sel = $('stEvery'), best = '0', diff = Infinity;
-    Array.prototype.forEach.call(sel.options, function (o) { var x = Math.abs(+o.value - mins); if (x < diff) { diff = x; best = o.value; } });
-    sel.value = best;
+    setDur('stEvery', d.auto_check ? (d.update_check_interval_minutes || 0) : 0);
     $('stAuto').checked = !!d.auto_install;
     $('stSafe').checked = d.safe_update !== false;
-    $('stWait').value = String(d.update_max_wait_hours != null ? d.update_max_wait_hours : 24);
-    if (!$('stWait').value) $('stWait').value = '24';
+    setDur('stWait', d.update_max_wait_minutes != null ? d.update_max_wait_minutes : (d.update_max_wait_hours != null ? d.update_max_wait_hours : 24) * 60);
     // Panels before safe updates (0.0.92 and older) don't send these fields:
     // hide the switches and keep the old warning, since it is still true there.
     var hasSafe = d.safe_update !== undefined;
@@ -175,13 +185,15 @@
   var saveT = null;
   function save() {
     if (loading) return;
-    var mins = +$('stEvery').value, msg = $('stSaved');
+    var mins = readDur('stEvery', 'stSaved'); if (mins === null) return;
+    var wait = readDur('stWait', 'stSaved'); if (wait === null) return;
+    var msg = $('stSaved');
     clearTimeout(saveT);
     msg.className = 'saved mut'; msg.textContent = 'Saving…';
     saveT = setTimeout(async function () {
       try {
         var r = await apiFetch('/settings/manager/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ auto_start: $('stBoot').checked, auto_check: mins > 0, auto_install: $('stAuto').checked, update_check_interval_minutes: mins, safe_update: $('stSafe').checked, update_max_wait_hours: +$('stWait').value }) });
+          body: JSON.stringify({ auto_start: $('stBoot').checked, auto_check: mins > 0, auto_install: $('stAuto').checked, update_check_interval_minutes: mins, safe_update: $('stSafe').checked, update_max_wait_minutes: wait }) });
         var d = {}; try { d = await r.json(); } catch (e) {}
         if (r.ok && d.success !== false) { msg.className = 'saved ok'; msg.textContent = 'Saved'; }
         else { msg.className = 'saved bad'; msg.textContent = d.auto_start_error ? 'Start on boot was not applied: ' + d.auto_start_error : "Couldn't save: " + (d.error || 'HTTP ' + r.status); }
@@ -255,7 +267,7 @@
     $('cmTot').textContent = 'of backups, logs and update files in memory' +
       (d.game_cached != null ? ' · ' + mb(d.game_cached) + ' of server game files kept' : '') +
       ' · ' + mb(d.system_cached) + ' cached in total';
-    $('cmOn').checked = !!d.enabled; $('cmEvery').value = String(d.every_hours);
+    $('cmOn').checked = !!d.enabled; setDur('cmEvery', d.every_minutes != null ? d.every_minutes : d.every_hours * 60);
     $('cmStop').checked = !!d.on_stop; $('cmRun').checked = !!d.running; $('cmEvt').checked = d.after_events !== false;
     Array.prototype.forEach.call(document.querySelectorAll('#cmCard .cm-sub'), function (el) { el.classList.toggle('off', !d.enabled); });
     var m = $('cmMsg');
@@ -275,11 +287,12 @@
   function cmSave() {
     if (cmLoading) return;
     Array.prototype.forEach.call(document.querySelectorAll('#cmCard .cm-sub'), function (el) { el.classList.toggle('off', !$('cmOn').checked); });
+    var every = readDur('cmEvery', 'cmMsg'); if (every === null) return;
     var m = $('cmMsg'); m.className = 'saved mut'; m.textContent = 'Saving…';
     clearTimeout(cmT);
     cmT = setTimeout(async function () {
       try {
-        cmRender(await cmApi('cache', { enabled: $('cmOn').checked, every_hours: +$('cmEvery').value, on_stop: $('cmStop').checked, running: $('cmRun').checked, after_events: $('cmEvt').checked }));
+        cmRender(await cmApi('cache', { enabled: $('cmOn').checked, every_minutes: every, on_stop: $('cmStop').checked, running: $('cmRun').checked, after_events: $('cmEvt').checked }));
         m.className = 'saved ok'; m.textContent = 'Saved';
       } catch (e) { m.className = 'saved bad'; m.textContent = "Couldn't save: " + e.message; }
     }, 300);

@@ -46,6 +46,7 @@
     '#msmOpt .row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;border-top:1px solid #2c2c2c}',
     '#msmOpt .sub{display:block;font-size:.76rem;color:var(--text-muted);margin-top:.2rem}',
     '#msmOpt select{background:var(--bg-dark,#121212);border:1px solid var(--border);border-radius:6px;color:var(--text);font:inherit;padding:.4rem .55rem}',
+    '#msmOpt input[type=text]{flex:none;width:10.5em;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:center;padding:.4rem .5rem;background:var(--bg-dark,#171717);border:1px solid var(--border,#383838);border-radius:6px;color:inherit;outline:0}#msmOpt input[type=text]:focus{border-color:var(--accent-green)}',
     '#msmOpt .btns{display:flex;justify-content:flex-end;gap:.5rem;margin-top:1rem}',
     '#msmOpt .err{color:var(--accent-red);font-size:.8rem;min-height:1em;margin-top:.5rem}',
     '#msmOpt .warnline{color:#fbbf24}'
@@ -210,27 +211,15 @@
     memWarn.textContent = w; memWarn.style.display = w ? 'flex' : 'none';
     return opts;
   }
-  // seconds <-> "1d:00h:00m:00s"
-  function fmtDhms(t) {
-    t = Math.max(0, Math.floor(t || 0));
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return Math.floor(t / 86400) + 'd:' + p(Math.floor(t % 86400 / 3600)) + 'h:' + p(Math.floor(t % 3600 / 60)) + 'm:' + p(t % 60) + 's';
-  }
-  function parseDhms(v) {
-    var m = /^\s*(\d{1,3})d\s*:\s*(\d{1,2})h\s*:\s*(\d{1,2})m\s*:\s*(\d{1,2})s\s*$/i.exec(v || '');
-    if (!m || +m[2] > 23 || +m[3] > 59 || +m[4] > 59) return null;
-    return +m[1] * 86400 + +m[2] * 3600 + +m[3] * 60 + +m[4];
-  }
+  var fmtDhms = msm.dhms, parseDhms = msm.parseDhms;
   async function openOptions() {
     var o = await loadOpts(true) || {};
     var bg = document.createElement('div'); bg.id = 'msmOptBg';
     var jv = o.jvm || {};
-    var mins = [[0, 'Off'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours']];
     bg.innerHTML = '<div id="msmOpt" role="dialog" aria-modal="true" aria-labelledby="msmOptT"><h3 id="msmOptT">Server options</h3>' +
-      '<div class="row"><span>Stop when nobody is playing<span class="sub">Frees the server\'s memory after this long with nobody online</span></span><select id="msmIdle" aria-label="Stop when nobody is playing">' +
-        mins.map(function (x) { return '<option value="' + x[0] + '">' + x[1] + '</option>'; }).join('') + '</select></div>' +
+      '<div class="row"><span>Stop when nobody is playing<span class="sub">Frees the server\'s memory after this long with nobody online. At least 5 minutes · 0d:00h:00m:00s = never</span></span><input type="text" id="msmIdle" spellcheck="false" autocomplete="off" placeholder="0d:00h:30m:00s" aria-label="Stop when nobody is playing"></div>' +
       '<label class="row"><span>Recommended Java settings<span class="sub" id="msmJvSub">Tuned memory settings (Aikar\'s flags) for smoother play. Takes effect at the next start.</span></span><span class="switch"><input type="checkbox" id="msmJv"><span class="slider"></span></span></label>' +
-      '<div class="row"><span>Free game files from memory after it stops<span class="sub">A stopped server doesn\'t need its mods and world in memory. 0d:00h:00m:00s frees them right away; a longer time keeps them for a quick restart; <b>never</b> always keeps them. They stay on disk either way.</span></span><input id="msmGc" type="text" spellcheck="false" autocomplete="off" aria-label="Free game files from memory after" placeholder="0d:00h:00m:00s" style="width:10.5em;font-family:ui-monospace,Menlo,Consolas,monospace;text-align:center;padding:.4rem .5rem;background:var(--bg-dark,#171717);border:1px solid var(--border,#383838);border-radius:6px;color:inherit"></div>' +
+      '<div class="row"><span>Free game files from memory after it stops<span class="sub">A stopped server doesn\'t need its mods and world in memory. 0d:00h:00m:00s frees them right away; a longer time keeps them for a quick restart; <b>never</b> always keeps them. They stay on disk either way.</span></span><input id="msmGc" type="text" spellcheck="false" autocomplete="off" aria-label="Free game files from memory after" placeholder="0d:00h:00m:00s"></div>' +
       '<div class="row"><span>Memory limit<span class="sub" id="msmMemSub"></span></span><span id="msmMemV"></span></div>' +
       '<div class="err" id="msmOptErr"></div>' +
       '<div class="btns"><button type="button" class="btn" id="msmOptCancel">Cancel</button><button type="button" class="btn btn-primary" id="msmOptSave">Save</button></div></div>';
@@ -239,7 +228,7 @@
     var esc = function (e) { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', esc);
     bg.addEventListener('click', function (e) { if (e.target === bg) close(); });
-    $('msmIdle').value = String(o.idle_minutes || 0);
+    $('msmIdle').value = fmtDhms((o.idle_minutes || 0) * 60);
     $('msmGc').value = o.free_game_cache_after === 'never' ? 'never' : fmtDhms(o.free_game_cache_after || 0);
     var jvBox = $('msmJv'); jvBox.checked = !!jv.enabled;
     if (!jv.supported) { jvBox.disabled = true; $('msmJvSub').textContent = "Not available for this server: it isn't started through variables.txt."; }
@@ -257,7 +246,12 @@
         $('msmOptErr').textContent = 'Write it as 0d:00h:00m:00s (up to 365 days), or never.';
         b.disabled = false; $('msmGc').focus(); return;
       }
-      var body = { idle_minutes: +$('msmIdle').value, free_game_cache_after: gc };
+      var idleSec = parseDhms($('msmIdle').value), idle = idleSec === null ? null : Math.floor(idleSec / 60);
+      if (idle === null || (idle !== 0 && (idle < 5 || idle > 7 * 1440))) {
+        $('msmOptErr').textContent = 'Stop when nobody is playing: write it as 0d:00h:00m:00s, from 5 minutes to 7 days (0d:00h:00m:00s = never).';
+        b.disabled = false; $('msmIdle').focus(); return;
+      }
+      var body = { idle_minutes: idle, free_game_cache_after: gc };
       if (!jvBox.disabled) body.jvm_flags = jvBox.checked;
       try {
         opts = await api('server-options/' + encodeURIComponent(serverId), body); optsT = Date.now();

@@ -6268,6 +6268,9 @@ struct ManagerConfig {
     /// warns in chat and goes ahead anyway. 0 = wait as long as it takes.
     #[serde(default = "mgr_default_max_wait")]
     update_max_wait_hours: u64,
+    /// The same in minutes (newer pages); when set it wins over the hours.
+    #[serde(default)]
+    update_max_wait_minutes: Option<u64>,
     /// Version of an automatic update that is waiting, and since when.
     #[serde(default)]
     update_pending: Option<String>,
@@ -6280,6 +6283,14 @@ struct ManagerConfig {
 
 fn mgr_default_true() -> bool {
     true
+}
+
+const MAX_WAIT_MINUTES: u64 = 7 * 24 * 60;
+const MAX_CHECK_MINUTES: u64 = 30 * 24 * 60;
+
+/// Longest wait for players to leave, in minutes (0 = as long as it takes).
+fn max_wait_minutes(cfg: &ManagerConfig) -> u64 {
+    cfg.update_max_wait_minutes.unwrap_or(cfg.update_max_wait_hours * 60)
 }
 
 fn mgr_default_max_wait() -> u64 {
@@ -6298,6 +6309,7 @@ impl Default for ManagerConfig {
             auto_start_error: None,
             safe_update: true,
             update_max_wait_hours: 24,
+            update_max_wait_minutes: None,
             update_pending: None,
             update_pending_since: None,
             update_wait_reason: None,
@@ -6433,6 +6445,7 @@ fn manager_status_json() -> serde_json::Value {
         "service_user": current_os_user(),
         "safe_update": cfg.safe_update,
         "update_max_wait_hours": cfg.update_max_wait_hours,
+        "update_max_wait_minutes": max_wait_minutes(&cfg),
         "update_pending": cfg.update_pending,
         "update_pending_since": cfg.update_pending_since,
         "update_wait_reason": cfg.update_wait_reason,
@@ -6515,13 +6528,22 @@ async fn save_manager_config_handler(req: HttpRequest, body: web::Json<serde_jso
     }
     if let Some(v) = body.get("update_max_wait_hours").and_then(|v| v.as_u64()) {
         cfg.update_max_wait_hours = v.min(168);
+        cfg.update_max_wait_minutes = None;
+    }
+    if let Some(v) = body.get("update_max_wait_minutes").and_then(|v| v.as_u64()) {
+        if v != 0 && !(10..=MAX_WAIT_MINUTES).contains(&v) {
+            return HttpResponse::BadRequest().json(json!({"error": "The longest wait must be 0 (as long as it takes) or 10 minutes to 7 days"}));
+        }
+        cfg.update_max_wait_minutes = Some(v);
+        cfg.update_max_wait_hours = v.div_ceil(60);
     }
     if let Some(v) = body.get("update_check_interval_minutes") {
-        cfg.update_check_interval_minutes = if v.is_null() {
-            None
-        } else {
-            v.as_u64()
-        };
+        let m = if v.is_null() { None } else { v.as_u64() };
+        // GitHub allows 60 unauthenticated requests an hour: check at most hourly
+        if m.is_some_and(|m| m != 0 && !(60..=MAX_CHECK_MINUTES).contains(&m)) {
+            return HttpResponse::BadRequest().json(json!({"error": "Check for panel updates at most once an hour, and at least every 30 days (or 0 = off)"}));
+        }
+        cfg.update_check_interval_minutes = m;
     }
     save_manager_config(&cfg);
     HttpResponse::Ok().json(json!({
@@ -6921,10 +6943,11 @@ async fn auto_update_tick(state: &web::Data<AppState>) {
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t| t.with_timezone(&chrono::Utc))
         .unwrap_or_else(chrono::Utc::now);
-    let waited_h = (chrono::Utc::now() - since).num_minutes() as f64 / 60.0;
+    let waited_min = (chrono::Utc::now() - since).num_minutes();
 
     if cfg.safe_update && players > 0 {
-        let forced = cfg.update_max_wait_hours > 0 && waited_h >= cfg.update_max_wait_hours as f64;
+        let max_wait = max_wait_minutes(&cfg);
+        let forced = max_wait > 0 && waited_min >= max_wait as i64;
         if !forced {
             let names: Vec<String> = playing.iter().map(|(_, n, _)| n.clone()).collect();
             let reason = format!(
