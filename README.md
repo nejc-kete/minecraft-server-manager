@@ -4,7 +4,7 @@ A self-hosted web panel for running Minecraft servers on your own Debian or
 Ubuntu machine: one Rust program that installs, starts, watches, backs up and
 updates your servers and modpacks, and keeps itself up to date.
 
-![Minepanel dashboard](docs/dashboard.png)
+![Minepanel dashboard](docs/screenshot-dashboard.png)
 
 ## Features
 
