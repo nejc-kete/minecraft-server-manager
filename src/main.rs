@@ -891,6 +891,12 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
         .btn-primary:hover {
             background: #16a34a;
         }
+        .usage-range { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+        .usage-range button { border: 0; background: transparent; color: var(--text-muted); padding: 0.3rem 0.75rem; font: inherit; font-size: 0.8rem; cursor: pointer; }
+        .usage-range button.on { background: var(--bg-dark); color: var(--text); }
+        .usage-tip { position: absolute; top: 8px; display: none; pointer-events: none; white-space: nowrap; background: var(--bg-dark); border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem 0.6rem; font-size: 0.78rem; line-height: 1.5; }
+        .usage-legend { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: 0.5rem; font-size: 0.75rem; color: var(--text-muted); }
+        .usage-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 </style>
 </head>
 <body>
@@ -1081,7 +1087,7 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                         <div id="metricsRam" style="font-size:1.5rem;font-weight:600;">0 GB</div>
                     </div>
                     <div class="ui-card">
-                        <div class="ui-note">Memory Usage %</div>
+                        <div class="ui-note">Memory of its limit</div>
                         <div id="metricsRamPct" style="font-size:1.5rem;font-weight:600;">0%</div>
                     </div>
                     <div class="ui-card">
@@ -1093,13 +1099,21 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
                         <div id="metricsStatus" style="font-size:1.5rem;font-weight:600;">Stopped</div>
                     </div>
                 </div>
-                <div style="margin-top:1rem;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;">
-                    <div style="color:var(--text-muted);font-size:0.8rem;margin-bottom:0.5rem;">Usage Over Time</div>
-                    <canvas id="metricsChart" width="1000" height="700" style="width:100%;height:700px;background:#1c1c1c;border-radius:4px;"></canvas>
-                    <div style="display:flex;gap:1rem;margin-top:0.5rem;font-size:0.75rem;color:var(--text-muted);">
-                        <span><span style="display:inline-block;width:12px;height:12px;background:#4ade80;margin-right:4px;"></span>CPU %</span>
-                        <span><span style="display:inline-block;width:12px;height:12px;background:#60a5fa;margin-right:4px;"></span>RAM %</span>
+                <div class="ui-card" style="margin-top:1rem;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.6rem;flex-wrap:wrap;">
+                        <div class="ui-note">Usage</div>
+                        <div id="usageRange" class="usage-range"><button type="button" data-h="1" class="on">1 hour</button><button type="button" data-h="6">6 hours</button><button type="button" data-h="24">24 hours</button></div>
                     </div>
+                    <div style="position:relative;">
+                        <canvas id="metricsChart" style="display:block;width:100%;height:260px;"></canvas>
+                        <div id="usageTip" class="usage-tip"></div>
+                    </div>
+                    <div class="usage-legend">
+                        <span><i style="background:#1D9E75"></i>CPU (% of machine)</span>
+                        <span><i style="background:#378ADD"></i>Memory (% of its limit)</span>
+                        <span><i style="background:#BA7517"></i>Players</span>
+                    </div>
+                </div>
                 </div>
 
             </div>
@@ -1191,301 +1205,154 @@ pub const HTML_SERVER_DETAIL: &str = r##"<!DOCTYPE html>
 
 
 
-        let metricsHistory = {cpu: [], ram: [], timestamps: []};
-        try {
-            const saved = localStorage.getItem('mc_metrics_history');
-            if (saved) {
-                const parsed = JSON.parse(saved);
-                if (parsed.cpu && parsed.ram && parsed.timestamps) {
-                    metricsHistory.cpu = parsed.cpu;
-                    metricsHistory.ram = parsed.ram;
-                    metricsHistory.timestamps = parsed.timestamps;
-                    // Remove data older than 1 hour
-                    const cutoff = Date.now() - 3600000;
-                    while (metricsHistory.timestamps.length > 0 && metricsHistory.timestamps[0] < cutoff) {
-                        metricsHistory.cpu.shift();
-                        metricsHistory.ram.shift();
-                        metricsHistory.timestamps.shift();
-                    }
-                }
+        // Usage graph. The panel records CPU, memory and players of each running
+        // server every second for 24 hours. The page asks for the chosen range
+        // condensed to about 1500 points, then only for the new readings.
+        const usage = { samples: [], last: 0, limitMb: null, maxPlayers: null, hours: 1, hover: -1, view: null, loaded: 0 };
+        const USAGE_COLORS = { cpu: '#1D9E75', mem: '#378ADD', players: '#BA7517' };
+        try { localStorage.removeItem('mc_metrics_history'); } catch (e) {} // the old browser-kept history
+        // moving average over the last w buckets, skipping gaps (null stays null)
+        function usageSmooth(a, w) {
+            return a.map((v, i) => {
+                if (v === null) return null;
+                let s = 0, n = 0;
+                for (let j = Math.max(0, i - w + 1); j <= i; j++) if (a[j] !== null) { s += a[j]; n++; }
+                return s / n;
+            });
+        }
+        function usageBuild(width) {
+            const now = Date.now() / 1000, span = usage.hours * 3600, from = now - span;
+            const n = Math.max(30, Math.floor(width / 2)), dur = span / n;
+            const sum = Array.from({ length: n }, () => [0, 0, 0, 0, 0]); // cpu, mem, players max, count, cpu peak
+            for (const [t, cpu, mem, pl, peak] of usage.samples) {
+                if (t < from) continue;
+                const b = Math.min(n - 1, Math.floor((t - from) / dur)), q = sum[b];
+                q[0] += cpu; q[1] += mem; q[2] = Math.max(q[2], pl); q[3]++; q[4] = Math.max(q[4], peak === undefined ? cpu : peak);
             }
-        } catch (e) {}
-        const MAX_POINTS = 720;
-        let hoveredIndex = -1;
+            const raw = { cpu: [], mem: [], players: [], peak: [] };
+            for (const q of sum) {
+                const has = q[3] > 0;
+                raw.cpu.push(has ? q[0] / q[3] : null); raw.mem.push(has ? q[1] / q[3] : null);
+                raw.players.push(has ? q[2] : null); raw.peak.push(has ? q[4] : null);
+            }
+            const w = Math.max(2, Math.round(n / 60));
+            const limit = usage.limitMb || Math.max(1, ...raw.mem.filter(v => v !== null));
+            const pmax = Math.max(1, ...raw.players.filter(v => v !== null));
+            usage.view = { from, span, n, raw, limit,
+                cpu: usageSmooth(raw.cpu, w),
+                mem: usageSmooth(raw.mem, w).map(v => v === null ? null : Math.min(100, v / limit * 100)),
+                players: usageSmooth(raw.players, w).map(v => v === null ? null : v / pmax * 90) };
+        }
+        // a soft curve through the points; a gap (null) breaks the line
+        function usageCurve(ctx, pts) {
+            ctx.beginPath();
+            let run = [];
+            const flush = () => {
+                if (run.length === 1) { ctx.moveTo(run[0][0] - 1, run[0][1]); ctx.lineTo(run[0][0] + 1, run[0][1]); }
+                else if (run.length > 1) {
+                    ctx.moveTo(run[0][0], run[0][1]);
+                    for (let i = 1; i < run.length - 1; i++) ctx.quadraticCurveTo(run[i][0], run[i][1], (run[i][0] + run[i + 1][0]) / 2, (run[i][1] + run[i + 1][1]) / 2);
+                    ctx.lineTo(run[run.length - 1][0], run[run.length - 1][1]);
+                }
+                run = [];
+            };
+            for (const p of pts) { if (p) run.push(p); else flush(); }
+            flush();
+        }
         function drawMetricsChart() {
             const canvas = document.getElementById('metricsChart');
-            if (!canvas) return;
-            const dpr = window.devicePixelRatio || 1;
-            const rect = canvas.getBoundingClientRect();
-            canvas.width = rect.width * dpr;
-            canvas.height = rect.height * dpr;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) return;
-            ctx.scale(dpr, dpr);
-            const w = rect.width;
-            const h = rect.height;
+            if (!canvas || !canvas.clientWidth) return;
+            const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+            if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+            if (!usage.view || usage.view.width !== w) { usageBuild(w); usage.view.width = w; }
+            const ctx = canvas.getContext('2d'), v = usage.view;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             ctx.clearRect(0, 0, w, h);
-
-            // Background gradient
-            const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-            bgGrad.addColorStop(0, '#222222');
-            bgGrad.addColorStop(1, '#1c1c1c');
-            ctx.fillStyle = bgGrad;
-            ctx.fillRect(0, 0, w, h);
-
-            const pad = {top: 20, right: 20, bottom: 40, left: 50};
-            const plotW = w - pad.left - pad.right;
-            const plotH = h - pad.top - pad.bottom;
-
-            // Grid
-            ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-            ctx.lineWidth = 1;
-            for (let i = 0; i <= 5; i++) {
-                const y = pad.top + (plotH / 5) * i;
-                ctx.beginPath();
-                ctx.moveTo(pad.left, y);
-                ctx.lineTo(w - pad.right, y);
-                ctx.stroke();
-                ctx.fillStyle = '#64748b';
-                ctx.font = '11px monospace';
-                ctx.textAlign = 'right';
-                ctx.fillText((100 - i * 20) + '%', pad.left - 6, y + 4);
-            }
-
-            const n = metricsHistory.cpu.length;
-            if (n === 0) {
-                ctx.fillStyle = '#64748b';
-                ctx.font = '14px sans-serif';
-                ctx.textAlign = 'center';
-                ctx.fillText('Waiting for data...', w / 2, h / 2);
-                return;
-            }
-
-            // Time range
-            const now = Date.now();
-            const oneHour = 3600000;
-            const startTime = Math.max(metricsHistory.timestamps[0] || now, now - oneHour);
-            const endTime = Math.max(now, startTime + 60000);
-            const timeRange = endTime - startTime;
-
-            const xForTime = (t) => pad.left + ((t - startTime) / timeRange) * plotW;
-            const yForVal = (v) => pad.top + plotH - (v / 100) * plotH;
-
-            // Time axis labels
-            ctx.fillStyle = '#64748b';
-            ctx.font = '10px monospace';
+            const pad = { l: 40, r: 10, t: 8, b: 22 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+            const X = i => pad.l + (v.n < 2 ? 0 : i / (v.n - 1)) * pw, Y = val => pad.t + ph - val / 100 * ph;
+            ctx.font = '11px sans-serif'; ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.fillStyle = '#9b9b9b'; ctx.textAlign = 'right';
+            for (let g = 0; g <= 100; g += 20) { ctx.beginPath(); ctx.moveTo(pad.l, Y(g)); ctx.lineTo(pad.l + pw, Y(g)); ctx.stroke(); ctx.fillText(g + '%', pad.l - 6, Y(g) + 4); }
             ctx.textAlign = 'center';
-            const numLabels = 6;
-            for (let i = 0; i <= numLabels; i++) {
-                const t = startTime + (timeRange / numLabels) * i;
-                const x = xForTime(t);
-                const d = new Date(t);
-                const label = d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
-                ctx.fillText(label, x, h - pad.bottom + 16);
-                // Tick
-                ctx.strokeStyle = 'rgba(255,255,255,0.1)';
-                ctx.beginPath();
-                ctx.moveTo(x, h - pad.bottom);
-                ctx.lineTo(x, h - pad.bottom + 4);
-                ctx.stroke();
+            for (let k = 0; k <= 4; k++) {
+                const d = new Date((v.from + v.span * k / 4) * 1000);
+                ctx.fillText(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), pad.l + pw * k / 4, h - 6);
             }
-
-            // Draw CPU area + line
-            if (n >= 2) {
-                // CPU area
-                const cpuGrad = ctx.createLinearGradient(0, pad.top, 0, h - pad.bottom);
-                cpuGrad.addColorStop(0, 'rgba(74, 222, 128, 0.3)');
-                cpuGrad.addColorStop(1, 'rgba(74, 222, 128, 0.0)');
-                ctx.fillStyle = cpuGrad;
-                ctx.beginPath();
-                ctx.moveTo(xForTime(metricsHistory.timestamps[0]), h - pad.bottom);
-                for (let i = 0; i < n; i++) {
-                    ctx.lineTo(xForTime(metricsHistory.timestamps[i]), yForVal(metricsHistory.cpu[i]));
-                }
-                ctx.lineTo(xForTime(metricsHistory.timestamps[n-1]), h - pad.bottom);
-                ctx.closePath();
-                ctx.fill();
-
-                // CPU line
-                ctx.strokeStyle = '#4ade80';
-                ctx.lineWidth = 2.5;
-                ctx.lineJoin = 'round';
-                ctx.beginPath();
-                for (let i = 0; i < n; i++) {
-                    const x = xForTime(metricsHistory.timestamps[i]);
-                    const y = yForVal(metricsHistory.cpu[i]);
-                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-                }
-                ctx.stroke();
-
-                // RAM area
-                const ramGrad = ctx.createLinearGradient(0, pad.top, 0, h - pad.bottom);
-                ramGrad.addColorStop(0, 'rgba(96, 165, 250, 0.3)');
-                ramGrad.addColorStop(1, 'rgba(96, 165, 250, 0.0)');
-                ctx.fillStyle = ramGrad;
-                ctx.beginPath();
-                ctx.moveTo(xForTime(metricsHistory.timestamps[0]), h - pad.bottom);
-                for (let i = 0; i < n; i++) {
-                    ctx.lineTo(xForTime(metricsHistory.timestamps[i]), yForVal(metricsHistory.ram[i]));
-                }
-                ctx.lineTo(xForTime(metricsHistory.timestamps[n-1]), h - pad.bottom);
-                ctx.closePath();
-                ctx.fill();
-
-                // RAM line
-                ctx.strokeStyle = '#60a5fa';
-                ctx.lineWidth = 2.5;
-                ctx.lineJoin = 'round';
-                ctx.beginPath();
-                for (let i = 0; i < n; i++) {
-                    const x = xForTime(metricsHistory.timestamps[i]);
-                    const y = yForVal(metricsHistory.ram[i]);
-                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-                }
-                ctx.stroke();
-            } else if (n === 1) {
-                const x = xForTime(metricsHistory.timestamps[0]);
-                ctx.fillStyle = '#4ade80';
-                ctx.beginPath();
-                ctx.arc(x, yForVal(metricsHistory.cpu[0]), 5, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.fillStyle = '#60a5fa';
-                ctx.beginPath();
-                ctx.arc(x, yForVal(metricsHistory.ram[0]), 5, 0, Math.PI * 2);
-                ctx.fill();
+            const pts = key => v[key].map((val, i) => val === null ? null : [X(i), Y(val)]);
+            if (!v.raw.cpu.some(x => x !== null)) {
+                ctx.fillText('No readings yet: the graph fills while the server runs', pad.l + pw / 2, pad.t + ph / 2);
+                v.X = X; v.pad = pad; return;
             }
-
-            // Hover tooltip
-            if (hoveredIndex >= 0 && hoveredIndex < n) {
-                const i = hoveredIndex;
-                const x = xForTime(metricsHistory.timestamps[i]);
-                const yCpu = yForVal(metricsHistory.cpu[i]);
-                const yRam = yForVal(metricsHistory.ram[i]);
-
-                // Vertical line
-                ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-                ctx.lineWidth = 1;
-                ctx.setLineDash([4, 4]);
-                ctx.beginPath();
-                ctx.moveTo(x, pad.top);
-                ctx.lineTo(x, h - pad.bottom);
-                ctx.stroke();
-                ctx.setLineDash([]);
-
-                // Dots
-                ctx.fillStyle = '#4ade80';
-                ctx.beginPath();
-                ctx.arc(x, yCpu, 6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.fillStyle = '#60a5fa';
-                ctx.beginPath();
-                ctx.arc(x, yRam, 6, 0, Math.PI * 2);
-                ctx.fill();
-
-                // Tooltip box
-                const d = new Date(metricsHistory.timestamps[i]);
-                const timeStr = d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0') + ':' + d.getSeconds().toString().padStart(2, '0');
-                const lines = [timeStr, 'CPU: ' + metricsHistory.cpu[i].toFixed(1) + '%', 'RAM: ' + metricsHistory.ram[i].toFixed(1) + '%'];
-                const tooltipW = 120;
-                const tooltipH = 58;
-                let tx = x + 12;
-                if (tx + tooltipW > w - pad.right) tx = x - tooltipW - 12;
-                const ty = Math.max(pad.top, Math.min(yCpu, h - pad.bottom - tooltipH));
-                ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
-                ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.roundRect(tx, ty, tooltipW, tooltipH, 6);
-                ctx.fill();
-                ctx.stroke();
-                ctx.fillStyle = '#e2e8f0';
-                ctx.font = '11px monospace';
-                ctx.textAlign = 'left';
-                lines.forEach((line, idx) => {
-                    if (idx === 1) ctx.fillStyle = '#4ade80';
-                    else if (idx === 2) ctx.fillStyle = '#60a5fa';
-                    else ctx.fillStyle = '#e2e8f0';
-                    ctx.fillText(line, tx + 8, ty + 16 + idx * 16);
+            ctx.lineJoin = 'round';
+            usageCurve(ctx, pts('players')); ctx.strokeStyle = USAGE_COLORS.players; ctx.globalAlpha = 0.85; ctx.lineWidth = 1.5; ctx.stroke(); ctx.globalAlpha = 1;
+            usageCurve(ctx, pts('cpu')); ctx.strokeStyle = USAGE_COLORS.cpu; ctx.lineWidth = 2; ctx.stroke();
+            usageCurve(ctx, pts('mem')); ctx.strokeStyle = USAGE_COLORS.mem; ctx.lineWidth = 2; ctx.stroke();
+            const i = usage.hover;
+            if (i >= 0 && i < v.n && v.raw.cpu[i] !== null) {
+                ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(i), pad.t); ctx.lineTo(X(i), pad.t + ph); ctx.stroke();
+                [['cpu', USAGE_COLORS.cpu], ['mem', USAGE_COLORS.mem], ['players', USAGE_COLORS.players]].forEach(([k, c]) => {
+                    ctx.fillStyle = c; ctx.beginPath(); ctx.arc(X(i), Y(v[k][i]), 3.5, 0, Math.PI * 2); ctx.fill();
                 });
             }
+            v.X = X; v.pad = pad;
         }
-
-        // Mouse hover handler
-        (function() {
-            const canvas = document.getElementById('metricsChart');
-            if (!canvas) return;
-            canvas.addEventListener('mousemove', function(e) {
-                const rect = canvas.getBoundingClientRect();
-                const mx = e.clientX - rect.left;
-                const n = metricsHistory.cpu.length;
-                if (n === 0) return;
-                const pad = {left: 50, right: 20};
-                const plotW = rect.width - pad.left - pad.right;
-                const now = Date.now();
-                const oneHour = 3600000;
-                const startTime = Math.max(metricsHistory.timestamps[0] || now, now - oneHour);
-                const endTime = Math.max(now, startTime + 60000);
-                const timeRange = endTime - startTime;
-                const hoverTime = startTime + ((mx - pad.left) / plotW) * timeRange;
-                // Find closest point
-                let closest = -1;
-                let minDist = Infinity;
-                for (let i = 0; i < n; i++) {
-                    const dist = Math.abs(metricsHistory.timestamps[i] - hoverTime);
-                    if (dist < minDist) { minDist = dist; closest = i; }
-                }
-                if (closest !== hoveredIndex) {
-                    hoveredIndex = closest;
-                    drawMetricsChart();
-                }
+        (function () {
+            const canvas = document.getElementById('metricsChart'), tip = document.getElementById('usageTip');
+            if (!canvas || !tip) return;
+            const hide = () => { if (usage.hover !== -1) { usage.hover = -1; tip.style.display = 'none'; drawMetricsChart(); } };
+            canvas.addEventListener('mousemove', e => {
+                const v = usage.view; if (!v || !v.pad) return;
+                const r = canvas.getBoundingClientRect(), pw = r.width - v.pad.l - v.pad.r;
+                const i = Math.round((e.clientX - r.left - v.pad.l) / pw * (v.n - 1));
+                if (i < 0 || i >= v.n || v.raw.cpu[i] === null) return hide();
+                if (i === usage.hover) return;
+                usage.hover = i; drawMetricsChart();
+                const d = new Date((v.from + v.span * i / Math.max(1, v.n - 1)) * 1000);
+                const lines = [String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'),
+                    'CPU ' + v.raw.cpu[i].toFixed(1) + '% (peak ' + v.raw.peak[i].toFixed(1) + '%)',
+                    'Memory ' + (v.raw.mem[i] / 1024).toFixed(2) + ' GB' + (usage.limitMb ? ' of ' + (usage.limitMb / 1024).toFixed(0) + ' GB' : ''),
+                    'Players ' + v.raw.players[i]];
+                tip.textContent = '';
+                lines.forEach((t, k) => { const el = document.createElement('div'); el.textContent = t; if (k === 0) el.style.color = 'var(--text-muted)'; tip.appendChild(el); });
+                tip.style.display = 'block';
+                let x = v.X(i) + 14; if (x + tip.offsetWidth > r.width) x = v.X(i) - tip.offsetWidth - 14;
+                tip.style.left = x + 'px';
             });
-            canvas.addEventListener('mouseleave', function() {
-                hoveredIndex = -1;
-                drawMetricsChart();
+            canvas.addEventListener('mouseleave', hide);
+            window.addEventListener('resize', () => { usage.view = null; drawMetricsChart(); });
+            const range = document.getElementById('usageRange');
+            if (range) range.addEventListener('click', e => {
+                const b = e.target.closest('button'); if (!b) return;
+                usage.hours = +b.dataset.h; usage.view = null; usage.hover = -1; tip.style.display = 'none';
+                Array.prototype.forEach.call(range.children, c => c.classList.toggle('on', c === b));
+                usage.loaded = 0; // fetch this range again at its own detail
+                loadMetrics();
             });
         })();
 
         async function loadMetrics() {
             try {
-                const statsRes = await apiFetch('/servers/' + serverId + '/stats');
-                if (statsRes.ok) {
-                    const stats = await statsRes.json();
-                    const cpu = stats.cpu_percent || 0;
-                    const ramUsed = stats.ram_used || 0;
-                    const ramTotal = stats.ram_total || 1;
-                    const ramPct = (ramUsed / ramTotal) * 100;
-                    document.getElementById('metricsCpu').textContent = cpu.toFixed(1) + '%';
-                    document.getElementById('metricsRam').textContent = (ramUsed / 1024).toFixed(2) + ' GB';
-                    document.getElementById('metricsRamPct').textContent = ramPct.toFixed(1) + '%';
-                    // metricsRamTotal removed
-                    metricsHistory.cpu.push(cpu);
-                    metricsHistory.ram.push(ramPct);
-                    metricsHistory.timestamps.push(Date.now());
-                    // Remove data older than 1 hour
-                    const cutoff = Date.now() - 3600000;
-                    while (metricsHistory.timestamps.length > 0 && metricsHistory.timestamps[0] < cutoff) {
-                        metricsHistory.cpu.shift();
-                        metricsHistory.ram.shift();
-                        metricsHistory.timestamps.shift();
-                    }
-                    // Also cap at MAX_POINTS
-                    while (metricsHistory.cpu.length > MAX_POINTS) {
-                        metricsHistory.cpu.shift();
-                        metricsHistory.ram.shift();
-                        metricsHistory.timestamps.shift();
-                    }
-                    // Persist to localStorage
-                    try {
-                        localStorage.setItem('mc_metrics_history', JSON.stringify(metricsHistory));
-                    } catch (e) {}
-                    drawMetricsChart();
-                }
-                const infoRes = await apiFetch('/servers/' + serverId);
-                if (infoRes.ok) {
-                    const info = await infoRes.json();
-                    document.getElementById('metricsPlayers').textContent = (info.players || 0) + ' / 20';
-                    document.getElementById('metricsStatus').textContent = info.status || 'Unknown';
-                }
+                const span = usage.hours * 3600, now = Math.floor(Date.now() / 1000);
+                const fresh = usage.loaded !== usage.hours;
+                const q = fresh ? 'since=' + (now - span) + '&max=1500' : 'since=' + usage.last;
+                const res = await apiFetch('/servers/' + serverId + '/history?' + q);
+                if (!res.ok) return;
+                const d = await res.json();
+                usage.limitMb = d.limit_mb || null;
+                usage.maxPlayers = d.max_players || null;
+                if (fresh) { usage.samples = d.samples || []; usage.loaded = usage.hours; }
+                else for (const s of d.samples || []) usage.samples.push(s);
+                if (usage.samples.length) usage.last = usage.samples[usage.samples.length - 1][0];
+                while (usage.samples.length && usage.samples[0][0] < now - span) usage.samples.shift();
+                const latest = usage.samples[usage.samples.length - 1];
+                const running = latest && Date.now() / 1000 - latest[0] < 30;
+                const set = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+                set('metricsCpu', running ? latest[1].toFixed(1) + '%' : '0%');
+                set('metricsRam', running ? (latest[2] / 1024).toFixed(2) + ' GB' : '0 GB');
+                set('metricsRamPct', running && usage.limitMb ? Math.round(latest[2] / usage.limitMb * 100) + '%' : '—');
+                set('metricsPlayers', (running ? latest[3] : 0) + (usage.maxPlayers ? ' / ' + usage.maxPlayers : ''));
+                set('metricsStatus', running ? 'Running' : 'Stopped');
+                usage.view = null;
+                drawMetricsChart();
             } catch (e) { console.error('Failed to load metrics:', e); }
         }
 
@@ -5324,6 +5191,7 @@ async fn main() -> std::io::Result<()> {
             .route("/settings/profile/2fa/disable", web::post().to(twofa::disable_2fa))
             .route("/settings/users/{username}/2fa/reset", web::post().to(twofa::reset_2fa))
             .route("/servers-cpu", web::get().to(server_info::servers_cpu))
+            .route("/servers/{id}/history", web::get().to(server_info::server_history))
             .route("/settings/manager/config", web::post().to(save_manager_config_handler))
             .route("/settings/manager/check", web::post().to(check_manager_update))
             .route("/settings/manager/update", web::post().to(install_manager_update))
